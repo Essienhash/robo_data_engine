@@ -24,7 +24,8 @@ bool results_equal(const MatchResult& a, const MatchResult& b) {
     return a.is_valid == b.is_valid &&
            a.matched_index == b.matched_index &&
            a.signed_diff_ns == b.signed_diff_ns &&
-           a.abs_diff_ns == b.abs_diff_ns;
+           a.abs_diff_ns == b.abs_diff_ns &&
+           a.exact_abs_diff_ns == b.exact_abs_diff_ns;
 }
 
 void test_boundary_and_validation() {
@@ -76,6 +77,8 @@ void test_boundary_and_validation() {
     require(!r_overflow.is_valid, "overflow case should be invalid");
     require(r_overflow.abs_diff_ns == max_ts, "overflow abs_diff_ns should saturate to INT64_MAX");
     require(r_overflow.signed_diff_ns == max_ts, "overflow signed_diff_ns should saturate to INT64_MAX");
+    require(r_overflow.exact_abs_diff_ns == std::numeric_limits<uint64_t>::max(),
+            "overflow exact_abs_diff_ns should preserve full UINT64_MAX span");
 
     // 3. 重复时间戳与等距平局（Tie-breaking）一致性验证
     std::vector<int64_t> tie_ref = {10, 10, 20, 30, 30};

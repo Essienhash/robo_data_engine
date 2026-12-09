@@ -2,17 +2,36 @@
 #include "include/sync/window_and_unique_matcher.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <list>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 using namespace robo_sync;
+
+static_assert(detail::is_random_access_iterator_v<std::vector<int64_t>::const_iterator>,
+              "vector iterator should be random-access");
+static_assert(detail::is_random_access_iterator_v<std::deque<int64_t>::iterator>,
+              "deque iterator should be random-access");
+static_assert(detail::is_random_access_iterator_v<std::array<int64_t, 4>::const_iterator>,
+              "array iterator should be random-access");
+static_assert(detail::is_random_access_iterator_v<const int64_t*>,
+              "raw pointer should be random-access");
+static_assert(!detail::is_random_access_iterator_v<std::list<int64_t>::const_iterator>,
+              "list iterator must be rejected");
+static_assert(!detail::is_random_access_iterator_v<std::set<int64_t>::const_iterator>,
+              "set iterator must be rejected");
+static_assert(!detail::is_random_access_iterator_v<int>,
+              "non-iterator type must be rejected");
 
 namespace {
 
@@ -202,9 +221,24 @@ void test_time_window_matcher() {
     catch (const std::invalid_argument&) { negative_offset_threw = true; }
     check(negative_offset_threw, "time window rejects negative offsets");
     bool unsorted_threw = false;
-    try { (void)matcher.find_window_checked(std::vector<int64_t>{1, 0}, 0, 1, 1); }
+    const std::vector<int64_t> unsorted_refs{1, 0};
+    try { (void)matcher.find_window_checked(unsorted_refs, 0, 1, 1); }
     catch (const std::invalid_argument&) { unsorted_threw = true; }
     check(unsorted_threw, "checked time window rejects unsorted references");
+    const std::vector<StampedSample<int>> projected_refs{{-4, 1}, {0, 2}, {3, 3}, {8, 4}};
+    const auto checked = matcher.find_window_checked(projected_refs, 0, 1, 4);
+    check(std::distance(checked.first, checked.second) == 2 &&
+          checked.first->timestamp_ns == 0 && std::prev(checked.second)->timestamp_ns == 3,
+          "time window supports projected timestamps and asymmetric inclusive offsets");
+    const std::vector<int64_t> empty_refs;
+    const auto empty_window = matcher.find_window(empty_refs, 0, 10, 10);
+    check(empty_window.first == empty_window.second, "time window handles empty reference input");
+    const auto no_match = matcher.find_window(refs, 50, 1, 1);
+    check(no_match.first == no_match.second, "time window returns empty interval when no timestamp qualifies");
+    bool checked_bad_offset_threw = false;
+    try { (void)matcher.find_window_checked(refs, 0, 0, -1); }
+    catch (const std::invalid_argument&) { checked_bad_offset_threw = true; }
+    check(checked_bad_offset_threw, "checked time window rejects negative offsets");
 }
 
 struct BruteScore {
@@ -337,23 +371,41 @@ void test_one_to_one_global_assignment() {
     try { OneToOneBatchMatcher invalid(-1); }
     catch (const std::invalid_argument&) { negative_tolerance_threw = true; }
     check(negative_tolerance_threw, "one-to-one matcher rejects negative tolerance");
+
+    const int64_t min_ts = std::numeric_limits<int64_t>::min();
+    const int64_t max_ts = std::numeric_limits<int64_t>::max();
+    const auto extreme = OneToOneBatchMatcher(max_ts).match(
+        std::vector<int64_t>{min_ts, max_ts}, std::vector<int64_t>{min_ts, max_ts});
+    check(extreme.size() == 2 && extreme[0].is_valid && extreme[1].is_valid &&
+          extreme[0].matched_index == 0 && extreme[1].matched_index == 1 &&
+          extreme[0].exact_abs_diff_ns == 0 && extreme[1].exact_abs_diff_ns == 0,
+          "one-to-one matching handles saturated windows at both int64 extremes");
 }
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string suite = argc > 1 ? argv[1] : "all";
+    if (argc > 2 || (suite != "all" && suite != "core" && suite != "window" && suite != "one_to_one")) {
+        std::cerr << "Usage: nearest_neighbor_tests [all|core|window|one_to_one]\n";
+        return 2;
+    }
     try {
-        test_negative_tolerance();
-        test_empty_and_tolerance_boundaries();
-        test_sign_and_tie_breaking();
-        test_extreme_timestamps();
-        test_projection_and_batch_equivalence();
-        test_dense_duplicate_batch_exhaustively();
-        test_checked_sorted_entry_points();
-        test_sync_stats();
-        test_time_window_matcher();
-        test_one_to_one_global_assignment();
-        test_one_to_one_matches_brute_force();
+        if (suite == "all" || suite == "core") {
+            test_negative_tolerance();
+            test_empty_and_tolerance_boundaries();
+            test_sign_and_tie_breaking();
+            test_extreme_timestamps();
+            test_projection_and_batch_equivalence();
+            test_dense_duplicate_batch_exhaustively();
+            test_checked_sorted_entry_points();
+            test_sync_stats();
+        }
+        if (suite == "all" || suite == "window") test_time_window_matcher();
+        if (suite == "all" || suite == "one_to_one") {
+            test_one_to_one_global_assignment();
+            test_one_to_one_matches_brute_force();
+        }
     } catch (const std::exception& error) {
         std::cerr << "UNEXPECTED EXCEPTION: " << error.what() << '\n';
         return 2;

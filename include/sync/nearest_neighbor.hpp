@@ -8,6 +8,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace robo_sync {
@@ -39,6 +40,25 @@ struct SyncStats {
 };
 
 namespace detail {
+
+template <typename It, typename = void>
+struct is_random_access_iterator : std::false_type {};
+
+template <typename It>
+struct is_random_access_iterator<
+    It,
+    std::void_t<typename std::iterator_traits<It>::iterator_category>>
+    : std::is_base_of<std::random_access_iterator_tag,
+                      typename std::iterator_traits<It>::iterator_category> {};
+
+template <typename It>
+constexpr bool is_random_access_iterator_v = is_random_access_iterator<It>::value;
+
+template <typename It>
+constexpr void require_random_access_iterator() noexcept {
+    static_assert(is_random_access_iterator_v<It>,
+                  "robo_sync algorithms require random-access iterators to guarantee documented complexity");
+}
 
 // 默认时间戳投影：直接返回 int64_t，或读取 StampedSample<T>::timestamp_ns
 struct DefaultTimestampProj {
@@ -129,6 +149,7 @@ public:
     // 零拷贝模板接口：支持任意随机访问容器/迭代器与自定义投影（默认支持 int64_t 与 StampedSample<T>）
     template <typename RandomIt, typename Proj = detail::DefaultTimestampProj>
     MatchResult find_closest(RandomIt first, RandomIt last, int64_t target_ts, Proj proj = {}) const {
+        detail::require_random_access_iterator<RandomIt>();
         if (first == last) {
             return MatchResult{};
         }
@@ -185,6 +206,7 @@ public:
     // 单次查询 O(log N) - 零拷贝迭代器/投影接口。重复平台回查仍是 O(log N)。
     template <typename RandomIt, typename Proj = detail::DefaultTimestampProj>
     MatchResult find_closest(RandomIt first, RandomIt last, int64_t target_ts, Proj proj = {}) const {
+        detail::require_random_access_iterator<RandomIt>();
         if (first == last) {
             return MatchResult{};
         }
@@ -266,6 +288,8 @@ public:
         QueryIt query_first, QueryIt query_last,
         RefProj ref_proj = {}, QueryProj query_proj = {}) const
     {
+        detail::require_random_access_iterator<RefIt>();
+        detail::require_random_access_iterator<QueryIt>();
         const size_t q_count = static_cast<size_t>(std::distance(query_first, query_last));
         std::vector<MatchResult> results;
         results.resize(q_count);

@@ -4,7 +4,39 @@
 
 ---
 
-## [v0.1.0] - 2026-12-09（当前基线版本）
+## [v0.1.2] - 2026-12-09
+
+### 约束统一与示例比较语义对齐
+- **共享随机访问迭代器编译期检查** — `include/sync/nearest_neighbor.hpp`, `include/sync/window_and_unique_matcher.hpp`
+  - 在 `robo_sync::detail` 中新增 `is_random_access_iterator` / `is_random_access_iterator_v` 与 `require_random_access_iterator<It>()`。
+  - 统一接入 B01（`LinearNearestNeighborMatcher::find_closest`）、B02（`BinarySearchNearestNeighborMatcher::find_closest`）、B03（`match_sorted_batch`）、B05（`TimeWindowMatcher::find_window`）与 B06（`OneToOneBatchMatcher::match`），拒绝 `std::list`、`std::set` 等非随机访问迭代器，保障各算法文档承诺的时间复杂度且零运行时开销。
+- **示例比较与单测断言同步** — `src/main.cpp`, `tests/test_nearest_neighbor.cpp`
+  - `src/main.cpp` 中 `results_equal` 补齐 `exact_abs_diff_ns` 比较，并在极值边界用例新增 `r_overflow.exact_abs_diff_ns == UINT64_MAX` 断言。
+  - `tests/test_nearest_neighbor.cpp` 新增 `detail::is_random_access_iterator_v` 编译期 `static_assert` 特征验证（覆盖 `vector`、`deque`、`array`、原始指针、`list`、`set` 与非迭代器类型）。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest 3 个套件全部通过（`nearest_neighbor.core` 152505 checks、`nearest_neighbor.window` 11 checks、`nearest_neighbor.one_to_one` 263 checks，Failures: 0）。
+- 执行 `./build-tests/main`：全部断言通过并正常输出基准测试结果。
+
+## [v0.1.1] - 2026-12-09
+
+### 自动化测试完善
+- **CTest 套件拆分** — `CMakeLists.txt`, `tests/test_nearest_neighbor.cpp`
+  - 将回归测试拆为 `nearest_neighbor.core`、`nearest_neighbor.window`、`nearest_neighbor.one_to_one`，可单独定位失败套件；无参数运行测试程序仍可执行全量用例。
+  - 扩展 B05 投影窗口、非对称闭区间、空结果、checked 入口及 `int64_t` 极值测试；扩展 B06 极值窗口测试。
+  - 零拷贝窗口接口拒绝临时容器，防止返回悬空迭代器；拷贝重载仍可直接处理临时容器。
+- **一键测试脚本** — `scripts/run_tests.sh`
+  - 支持 `BUILD_JOBS` 配置并行构建数；每次运行前清空旧日志，避免构建失败时报告误带上一轮结果。
+  - 报告中汇总各测试套件断言数、失败数与 CTest 总结，并支持自定义报告路径的父目录。
+
+### 验证基线
+- 执行命令：`./scripts/run_tests.sh`
+- 结果：3/3 CTest 套件通过，`Checks: 152779, Failures: 0`。
+- 报告：`test-reports/test-report-20261209-215124.md`
+
+---
+
+## [v0.1.0] - 2026-12-09（历史初始版本）
 
 ### 核心能力与修改区域
 - **构建配置** — `CMakeLists.txt`

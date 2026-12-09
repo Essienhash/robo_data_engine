@@ -26,6 +26,7 @@ public:
         RandomIt first, RandomIt last, int64_t target_ts,
         int64_t left_offset_ns, int64_t right_offset_ns, Proj proj = {}) const
     {
+        detail::require_random_access_iterator<RandomIt>();
         validate_offsets(left_offset_ns, right_offset_ns);
         const int64_t min_ts = detail::saturating_sub_nonnegative(target_ts, left_offset_ns);
         const int64_t max_ts = detail::saturating_add_nonnegative(target_ts, right_offset_ns);
@@ -43,6 +44,10 @@ public:
         return find_window(refs.begin(), refs.end(), target_ts,
                            left_offset_ns, right_offset_ns, proj);
     }
+
+    template <typename Container, typename Proj = detail::DefaultTimestampProj,
+              std::enable_if_t<!std::is_lvalue_reference<Container>::value, int> = 0>
+    auto find_window(Container&&, int64_t, int64_t, int64_t, Proj = {}) const = delete;
 
     template <typename RandomIt, typename Proj = detail::DefaultTimestampProj>
     std::pair<RandomIt, RandomIt> find_window_checked(
@@ -63,6 +68,10 @@ public:
                                    left_offset_ns, right_offset_ns, proj);
     }
 
+    template <typename Container, typename Proj = detail::DefaultTimestampProj,
+              std::enable_if_t<!std::is_lvalue_reference<Container>::value, int> = 0>
+    auto find_window_checked(Container&&, int64_t, int64_t, int64_t, Proj = {}) const = delete;
+
     template <typename Container, typename Proj = detail::DefaultTimestampProj>
     auto find_window_copy(const Container& refs, int64_t target_ts,
                           int64_t left_offset_ns, int64_t right_offset_ns, Proj proj = {}) const
@@ -79,20 +88,12 @@ private:
         }
     }
 };
+// B06：针对已排序、支持随机访问的容器，进行最大基数、其次最小总误差的一对一匹配。在绝对误差和对称容差的一维情形下，对任意交叉配对进行去交叉（uncrossing）都能保持可行性，且不会增加总误差（Monge 性质），因此存在一个保序最优解。这不能推广到非对称窗口或任意配对权重/代价的情形；那些情形需要通用的指派算法。
+//
+// 平局处理约定：当两个分配具有相同基数且总绝对误差完全相同时，匹配器确定性地偏好先生成的 DP 状态（即偏好更早的查询索引和更小的参考索引）。
+//
+// 复杂度：候选枚举为 O(N + Q + K)，总时间为 O(N + Q + K log N)。互不相交的候选分量会被增量式刷新，以限制峰值状态内存；状态存储在 std::deque 中，以避免在 K >> Q 时因重分配而产生拷贝。
 
-// B06: maximum-cardinality, then minimum-total-error one-to-one matching for sorted,
-// random-access containers. In 1D with absolute error and symmetric tolerance, uncrossing
-// any crossing pair preserves feasibility and does not increase total error (Monge property),
-// so an order-preserving optimum exists. This does not extend to asymmetric windows or
-// arbitrary pair weights/costs; those require a general assignment algorithm.
-//
-// Tie-breaking contract: when two assignments have equal cardinality and identical total
-// absolute error, the matcher deterministically prefers earlier-generated DP states
-// (favoring earlier query indices and smaller reference indices).
-//
-// Complexity: candidate enumeration is O(N + Q + K), total time is O(N + Q + K log N).
-// Disjoint candidate components are flushed incrementally to bound peak state memory, and
-// states are stored in std::deque to avoid reallocation copies when K >> Q.
 class OneToOneBatchMatcher {
 public:
     explicit OneToOneBatchMatcher(int64_t tolerance_ns);
@@ -106,12 +107,8 @@ public:
     {
         using RefIterator = decltype(refs.begin());
         using QueryIterator = decltype(queries.begin());
-        static_assert(std::is_base_of<std::random_access_iterator_tag,
-                                      typename std::iterator_traits<RefIterator>::iterator_category>::value,
-                      "OneToOneBatchMatcher requires random-access refs");
-        static_assert(std::is_base_of<std::random_access_iterator_tag,
-                                      typename std::iterator_traits<QueryIterator>::iterator_category>::value,
-                      "OneToOneBatchMatcher requires random-access queries");
+        detail::require_random_access_iterator<RefIterator>();
+        detail::require_random_access_iterator<QueryIterator>();
 
         const size_t ref_count = static_cast<size_t>(std::distance(refs.begin(), refs.end()));
         const size_t query_count = static_cast<size_t>(std::distance(queries.begin(), queries.end()));
