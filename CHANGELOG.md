@@ -4,6 +4,20 @@
 
 ---
 
+## [v0.1.3] - 2026-12-09
+
+### 工程化、CI 集成与快照对齐
+- **可复用库目标** — `CMakeLists.txt`
+  - 抽取 `robo_sync` 静态库目标（聚合 `src/nearest_neighbor.cpp` 与 `src/window_and_unique_matcher.cpp`），并导出 `PUBLIC` 头文件目录与 `cxx_std_17` 编译特性。
+  - `main` 与 `nearest_neighbor_tests` 统一改为链接 `robo_sync`，不再重复编译实现源文件。
+  - 将此前遗留未提交的三套件 CTest 拆分配置及 `scripts/run_tests.sh` 纳入版本提交，确保任意干净检出均可直接复现 3 个 CTest 套件。
+- **GitHub Actions CI 工作流** — `.github/workflows/ci.yml`
+  - 新增自动化 CI：在 `push`（`master` / `main` / `v*`）与 `pull_request` 时于 `ubuntu-latest` 和 `macos-latest` 双平台自动执行 CMake 配置、构建、CTest 全部套件及 `./build-ci/main` 演示验证。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest 3/3 套件全部通过（`nearest_neighbor.core` 152505 checks、`nearest_neighbor.window` 11 checks、`nearest_neighbor.one_to_one` 263 checks，Failures: 0，总耗时 `0.60 sec`）。
+- 执行 `./build-tests/main`：全部断言通过并正常输出压测对比。
+
 ## [v0.1.2] - 2026-12-09
 
 ### 约束统一与示例比较语义对齐

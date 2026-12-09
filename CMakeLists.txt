@@ -1,24 +1,34 @@
 cmake_minimum_required(VERSION 3.16)   # 最低兼容版本
-project(demo LANGUAGES CXX)             # 项目名、语言
+project(robo_data_engine LANGUAGES CXX) # 项目名、语言
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(main
-    src/main.cpp
+add_library(robo_sync STATIC
     src/nearest_neighbor.cpp
     src/window_and_unique_matcher.cpp
-)           # 生成可执行文件
+)
+target_include_directories(robo_sync PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(robo_sync PUBLIC cxx_std_17)
 
-target_include_directories(main PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_executable(main
+    src/main.cpp
+)
+target_link_libraries(main PRIVATE robo_sync)
 
 include(CTest)
 if(BUILD_TESTING)
     add_executable(nearest_neighbor_tests
         tests/test_nearest_neighbor.cpp
-        src/nearest_neighbor.cpp
-        src/window_and_unique_matcher.cpp
     )
-    target_include_directories(nearest_neighbor_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    add_test(NAME nearest_neighbor_tests COMMAND nearest_neighbor_tests)
+    target_link_libraries(nearest_neighbor_tests PRIVATE robo_sync)
+    add_test(NAME nearest_neighbor.core COMMAND nearest_neighbor_tests core)
+    add_test(NAME nearest_neighbor.window COMMAND nearest_neighbor_tests window)
+    add_test(NAME nearest_neighbor.one_to_one COMMAND nearest_neighbor_tests one_to_one)
+    set_tests_properties(
+        nearest_neighbor.core PROPERTIES LABELS "unit;core")
+    set_tests_properties(
+        nearest_neighbor.window PROPERTIES LABELS "unit;window")
+    set_tests_properties(
+        nearest_neighbor.one_to_one PROPERTIES LABELS "unit;one_to_one")
 endif()
