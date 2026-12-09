@@ -92,7 +92,7 @@ private:
 // 前置条件与运行语义：
 // - refs 与 queries 都必须按时间戳非降序排列；match 会检查顺序，乱序时抛出 std::invalid_argument。
 // - 两个容器必须提供随机访问迭代器，否则编译期报错；tolerance_ns 必须非负，否则构造时抛出 std::invalid_argument。
-// - 仅 abs_diff_ns <= tolerance_ns 的候选对可参与匹配；每个 query 和 ref 下标最多使用一次。
+// - 仅精确无符号绝对差 safe_abs_diff(query_ts, ref_ts) <= tolerance_ns（即未饱和的 exact_abs_diff_ns）的候选对可参与匹配；每个 query 和 ref 下标最多使用一次。
 // - 优化目标按字典序排列：先最大化匹配数量，再最小化所有匹配的绝对误差总和。
 // 全局最优性依赖以下模型：单一有序时间轴、代价为 |query_ts - ref_ts|、两侧使用相同的对称容差。
 // 在该一维绝对误差模型中，交叉匹配可去交叉且不会增加代价，因此存在保序最优解（Monge 性质）。
