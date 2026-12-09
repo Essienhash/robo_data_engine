@@ -196,6 +196,72 @@ void test_sync_stats() {
     check(stats.p99_abs_error_ms == 0.0, "stats p99 selects the lower ranked value for two samples");
     const auto empty_stats = compute_sync_stats({});
     check(empty_stats.total_queries == 0 && empty_stats.match_rate == 0.0, "empty stats are zero initialized");
+
+    const auto all_invalid_stats = compute_sync_stats({
+        MatchResult{false, 0, 100, 100, 100},
+        MatchResult{false, 1, -200, 200, 200}
+    });
+    check(all_invalid_stats.total_queries == 2 && all_invalid_stats.valid_matches == 0 &&
+          all_invalid_stats.match_rate == 0.0 && all_invalid_stats.mean_abs_error_ms == 0.0 &&
+          all_invalid_stats.p99_abs_error_ms == 0.0,
+          "all-invalid stats report zero match rate and zero error metrics");
+
+    const auto single_valid_stats = compute_sync_stats({
+        MatchResult{true, 0, -5'000'000, 5'000'000, 5'000'000}
+    });
+    check(single_valid_stats.valid_matches == 1 && single_valid_stats.match_rate == 1.0 &&
+          single_valid_stats.mean_abs_error_ms == 5.0 && single_valid_stats.p99_abs_error_ms == 5.0,
+          "single valid match stats set mean and p99 to that error");
+}
+
+void test_unordered_containers_and_custom_projections() {
+    // B01 unordered reference sequence & unordered tie-breaking
+    const std::vector<int64_t> unordered_refs{300, 100, 500, 200, 200, 400};
+    LinearNearestNeighborMatcher linear_zero(0);
+    const auto exact_hit = linear_zero.find_closest(unordered_refs, 200);
+    check(exact_hit.is_valid && exact_hit.matched_index == 3 && exact_hit.abs_diff_ns == 0,
+          "B01 exact match early exit returns first matching index on unordered input");
+    check(!linear_zero.find_closest(unordered_refs, 250).is_valid,
+          "zero-tolerance matcher rejects non-exact match");
+
+    const std::vector<int64_t> unordered_tie{30, 10};
+    LinearNearestNeighborMatcher linear_tie(20);
+    const auto tie_res = linear_tie.find_closest(unordered_tie, 20);
+    check(tie_res.is_valid && tie_res.matched_index == 0 && tie_res.signed_diff_ns == -10,
+          "B01 unordered equidistant tie preserves earlier index");
+
+    // Multi-container & raw pointer support (deque, array, raw pointer)
+    const std::deque<int64_t> deque_refs{10, 20, 40, 80};
+    const std::array<int64_t, 3> array_queries{12, 30, 75};
+    const int64_t raw_refs[] = {10, 20, 40, 80};
+    BinarySearchNearestNeighborMatcher binary(10);
+    check(binary.find_closest(deque_refs, 30).matched_index == 1,
+          "B02 supports std::deque with tie-breaking");
+    check(binary.find_closest(raw_refs, raw_refs + 4, 75).matched_index == 3,
+          "B02 supports raw pointer ranges");
+    const auto batch_deq_arr = binary.match_sorted_batch(deque_refs, array_queries);
+    check(batch_deq_arr.size() == 3 && batch_deq_arr[0].matched_index == 0 &&
+          batch_deq_arr[1].matched_index == 1 && batch_deq_arr[2].matched_index == 3,
+          "B03 supports heterogeneous random-access containers");
+    check(binary.match_sorted_batch(deque_refs, std::vector<int64_t>{}).empty(),
+          "B03 empty query sequence returns empty result vector");
+
+    // Custom struct + custom lambda projection
+    struct CustomEvent {
+        int64_t ts;
+        int channel;
+    };
+    const std::vector<CustomEvent> custom_refs{{100, 1}, {200, 2}, {350, 3}};
+    const std::vector<CustomEvent> custom_queries{{110, 9}, {300, 9}};
+    auto get_ts = [](const CustomEvent& ev) { return ev.ts; };
+    const auto custom_lin = LinearNearestNeighborMatcher(50).find_closest(custom_refs, 110, get_ts);
+    const auto custom_bin = BinarySearchNearestNeighborMatcher(50).find_closest(custom_refs, 110, get_ts);
+    const auto custom_batch = BinarySearchNearestNeighborMatcher(50).match_sorted_batch(
+        custom_refs, custom_queries, get_ts, get_ts);
+    check(equal(custom_lin, custom_bin) && equal(custom_lin, custom_batch[0]) &&
+          custom_batch[0].is_valid && custom_batch[0].matched_index == 0 &&
+          custom_batch[1].is_valid && custom_batch[1].matched_index == 2,
+          "B01/B02/B03 support custom struct projections");
 }
 
 void test_time_window_matcher() {
@@ -239,6 +305,15 @@ void test_time_window_matcher() {
     try { (void)matcher.find_window_checked(refs, 0, 0, -1); }
     catch (const std::invalid_argument&) { checked_bad_offset_threw = true; }
     check(checked_bad_offset_threw, "checked time window rejects negative offsets");
+
+    const auto point_hit = matcher.find_window(refs, -10, 0, 0);
+    check(std::vector<int64_t>(point_hit.first, point_hit.second) == std::vector<int64_t>({-10, -10}),
+          "B05 zero-width point window matches all duplicate timestamps");
+    const auto point_miss = matcher.find_window(refs, -5, 0, 0);
+    check(point_miss.first == point_miss.second, "B05 zero-width point window miss yields empty");
+    const auto projected_copy = matcher.find_window_copy(projected_refs, 0, 1, 4);
+    check(projected_copy.size() == 2 && projected_copy[0].data == 2 && projected_copy[1].data == 3,
+          "B05 find_window_copy supports StampedSample projection");
 }
 
 struct BruteScore {
@@ -380,6 +455,34 @@ void test_one_to_one_global_assignment() {
           extreme[0].matched_index == 0 && extreme[1].matched_index == 1 &&
           extreme[0].exact_abs_diff_ns == 0 && extreme[1].exact_abs_diff_ns == 0,
           "one-to-one matching handles saturated windows at both int64 extremes");
+
+    // Tie-breaking contract: equal cardinality and equal total error prefers earlier ref index
+    const auto tie_res = OneToOneBatchMatcher(5).match(
+        std::vector<int64_t>{10, 20}, std::vector<int64_t>{15});
+    check(tie_res.size() == 1 && tie_res[0].is_valid && tie_res[0].matched_index == 0,
+          "B06 tie-breaking contract selects smaller reference index on equal cost");
+
+    // Heterogeneous containers & projections
+    const std::vector<StampedSample<int>> proj_refs{{100, 1}, {200, 2}, {300, 3}};
+    const std::deque<int64_t> proj_queries{105, 295};
+    const auto proj_res = OneToOneBatchMatcher(20).match(proj_refs, proj_queries);
+    check(proj_res.size() == 2 && proj_res[0].is_valid && proj_res[0].matched_index == 0 &&
+          proj_res[1].is_valid && proj_res[1].matched_index == 2,
+          "B06 supports heterogeneous containers with StampedSample projection");
+
+    // 128-bit Cost accumulation beyond UINT64_MAX (verifies Cost.high carry & comparison)
+    // Candidate 0-0 + 1-1: |max_ts - min_ts|? tol = max_ts so max_ts - 0 = max_ts.
+    // Let refs = {min_ts, 0, 0}, queries = {0, max_ts, max_ts}.
+    // Wait: (min_ts -> 0) is UINT64_MAX > tol (max_ts), so invalid.
+    // Instead: refs = {0, 0, 0}, queries = {max_ts - 1, max_ts, max_ts} -> 3 * max_ts > UINT64_MAX!
+    // Compare against refs = {0, 1, 2}, queries = {max_ts, max_ts, max_ts}:
+    // Optimal assigns (0->2, 1->1, 2->0) in order: (0->0, 1->1, 2->2) -> total cost = max_ts + (max_ts-1) + (max_ts-2) > 2^64.
+    const std::vector<int64_t> big_refs{0, 1, 2};
+    const std::vector<int64_t> big_queries{max_ts, max_ts, max_ts};
+    const auto big_res = OneToOneBatchMatcher(max_ts).match(big_refs, big_queries);
+    check(big_res.size() == 3 && big_res[0].is_valid && big_res[1].is_valid && big_res[2].is_valid &&
+          big_res[0].matched_index == 0 && big_res[1].matched_index == 1 && big_res[2].matched_index == 2,
+          "B06 128-bit Cost accumulation handles total error exceeding UINT64_MAX");
 }
 
 } // namespace
@@ -400,6 +503,7 @@ int main(int argc, char** argv) {
             test_dense_duplicate_batch_exhaustively();
             test_checked_sorted_entry_points();
             test_sync_stats();
+            test_unordered_containers_and_custom_projections();
         }
         if (suite == "all" || suite == "window") test_time_window_matcher();
         if (suite == "all" || suite == "one_to_one") {

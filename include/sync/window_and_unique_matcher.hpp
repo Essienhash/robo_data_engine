@@ -88,17 +88,26 @@ private:
         }
     }
 };
-// B06：针对已排序、支持随机访问的容器，进行最大基数、其次最小总误差的一对一匹配。在绝对误差和对称容差的一维情形下，对任意交叉配对进行去交叉（uncrossing）都能保持可行性，且不会增加总误差（Monge 性质），因此存在一个保序最优解。这不能推广到非对称窗口或任意配对权重/代价的情形；那些情形需要通用的指派算法。
-//
-// 平局处理约定：当两个分配具有相同基数且总绝对误差完全相同时，匹配器确定性地偏好先生成的 DP 状态（即偏好更早的查询索引和更小的参考索引）。
-//
-// 复杂度：候选枚举为 O(N + Q + K)，总时间为 O(N + Q + K log N)。互不相交的候选分量会被增量式刷新，以限制峰值状态内存；状态存储在 std::deque 中，以避免在 K >> Q 时因重分配而产生拷贝。
+// B06 OneToOneBatchMatcher：
+// 前置条件与运行语义：
+// - refs 与 queries 都必须按时间戳非降序排列；match 会检查顺序，乱序时抛出 std::invalid_argument。
+// - 两个容器必须提供随机访问迭代器，否则编译期报错；tolerance_ns 必须非负，否则构造时抛出 std::invalid_argument。
+// - 仅 abs_diff_ns <= tolerance_ns 的候选对可参与匹配；每个 query 和 ref 下标最多使用一次。
+// - 优化目标按字典序排列：先最大化匹配数量，再最小化所有匹配的绝对误差总和。
+// 全局最优性依赖以下模型：单一有序时间轴、代价为 |query_ts - ref_ts|、两侧使用相同的对称容差。
+// 在该一维绝对误差模型中，交叉匹配可去交叉且不会增加代价，因此存在保序最优解（Monge 性质）。
+// 非对称窗口、任意配对权重或非绝对误差代价不在保证范围内；这些场景需要通用指派算法。
+// 平局策略：匹配数和误差总和均相同时，确定性地选择先生成的 DP 状态，倾向较早的 query 和较小的 ref 下标。
+// 复杂度：候选枚举 O(N + Q + K)，总时间 O(N + Q + K log N)；活动 DP 状态按候选连通分量释放。
+// 单个稠密连通分量仍可能有 O(K) 状态（最坏 K 可接近 N×Q）；Fenwick 存储为 O(N)，输出为 O(Q)。
 
 class OneToOneBatchMatcher {
 public:
     explicit OneToOneBatchMatcher(int64_t tolerance_ns);
     int64_t tolerance_ns() const noexcept { return tolerance_ns_; }
 
+    // 返回长度等于 queries.size() 的结果；未分配的 query 对应 is_valid == false。
+    // 排序、迭代器类别、容差及全局最优保证边界见本类说明。
     template <typename RefContainer, typename QueryContainer,
               typename RefProj = detail::DefaultTimestampProj,
               typename QueryProj = detail::DefaultTimestampProj>

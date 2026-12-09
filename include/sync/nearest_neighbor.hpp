@@ -41,6 +41,13 @@ struct SyncStats {
 
 namespace detail {
 
+template <typename T, typename = void>
+struct is_iterator : std::false_type {};
+
+template <typename T>
+struct is_iterator<T, std::void_t<typename std::iterator_traits<T>::iterator_category>>
+    : std::true_type {};
+
 template <typename It, typename = void>
 struct is_random_access_iterator : std::false_type {};
 
@@ -282,7 +289,9 @@ public:
 
     template <typename RefIt, typename QueryIt,
               typename RefProj = detail::DefaultTimestampProj,
-              typename QueryProj = detail::DefaultTimestampProj>
+              typename QueryProj = detail::DefaultTimestampProj,
+              typename = std::enable_if_t<detail::is_iterator<RefIt>::value &&
+                                          detail::is_iterator<QueryIt>::value>>
     std::vector<MatchResult> match_sorted_batch(
         RefIt ref_first, RefIt ref_last,
         QueryIt query_first, QueryIt query_last,

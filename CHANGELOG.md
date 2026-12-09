@@ -4,6 +4,32 @@
 
 ---
 
+## [v0.1.4] - 2026-12-09
+
+### B06 适用约束文档
+- **公开接口说明** — `include/sync/window_and_unique_matcher.hpp`
+  - 明确 `OneToOneBatchMatcher` 的输入排序、随机访问迭代器、非负容差与一对一规则。
+  - 明确优化目标为先最大化匹配数，再最小化总绝对误差；说明一维绝对误差和对称容差是全局最优保证的前提。
+  - 列出不支持的非对称窗口/自定义代价场景，并记录稠密候选分量的状态内存上界特征。
+
+### 验证
+- 仅修改文档注释，未运行测试；`git diff --check` 用于检查补丁格式。
+
+---
+
+## [v0.1.4] - 2026-12-09
+
+### 单元测试扩展与重载决议修复
+- **B01–B06 单元测试覆盖增强** — `tests/test_nearest_neighbor.cpp`
+  - **B01–B03（`core` 套件）**：补充无序参考序列与无序等距平局、精确匹配提前退出、`tolerance_ns == 0` 边界、空查询批量、`std::deque`/`std::array`/原始指针区间、自定义结构体投影，以及 `compute_sync_stats` 全无效/单有效样本边界用例。
+  - **B05（`window` 套件）**：补充零宽度单点窗口（重复命中与未命中）及 `StampedSample` 投影下的 `find_window_copy` 用例。
+  - **B06（`one_to_one` 套件）**：补充平局契约验证、异构容器投影匹配以及总误差超过 `UINT64_MAX` 的 128 位 `Cost` 进位累加验证。
+- **4 参数重载歧义修复** — `include/sync/nearest_neighbor.hpp`
+  - 新增 `detail::is_iterator` 特征并约束 `BinarySearchNearestNeighborMatcher::match_sorted_batch` 的迭代器重载，避免传入 `match_sorted_batch(refs, queries, ref_proj, query_proj)` 时误匹配 4 参数迭代器重载。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest 3/3 套件全部通过（`nearest_neighbor.core` 152515 checks、`nearest_neighbor.window` 14 checks、`nearest_neighbor.one_to_one` 266 checks，Failures: 0，总耗时 `2.94 sec`）。
+
 ## [v0.1.3] - 2026-12-09
 
 ### 工程化、CI 集成与快照对齐
