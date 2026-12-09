@@ -1,0 +1,10 @@
+# Build directories
+build/
+build-tests/
+cmake-build-*/
+
+# Test outputs
+test-reports/
+
+# macOS
+.DS_Store
