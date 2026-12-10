@@ -4,6 +4,19 @@
 
 ---
 
+## [v0.1.6] - 2026-12-10
+
+### B07 多路最小时间跨度同步与 B05–B07 联合测试
+- **B07 `MultiStreamSpanMatcher`** — `include/sync/multi_stream_matcher.hpp`, `src/multi_stream_matcher.cpp`
+  - 新增 $M \ge 2$ 路传感器时间流同步器，基于滑动窗口探测与局部跨度最小化实现严格不复用对齐。
+  - 集成 `detail::require_random_access_iterator`、有序性校验、负容差校验与无符号跨度计算 `safe_abs_diff`。
+- **B05–B07 联合单元测试** — `tests/test_window_unique_multi.cpp`, `CMakeLists.txt`
+  - 注册 CTest 套件 `sync.window_unique_multi`（`window_unique_multi_tests`）。
+  - 覆盖 B05 左右闭区间边界/重复时间戳/负偏移异常、B06 交叉冲突重分配，以及 B07 30Hz RGB + 30Hz Depth + 100Hz Joint State 三路对齐、T11 100ms 整路延迟故障注入拒收与极值/投影边界用例。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest 4/4 套件全部通过（`nearest_neighbor.core` 152515 checks、`nearest_neighbor.window` 14 checks、`nearest_neighbor.one_to_one` 266 checks、`sync.window_unique_multi` 71 checks，Failures: 0，总耗时 `0.26 sec`）。
+
 ## [v0.1.5] - 2026-12-09
 
 ### 文档与版本记录清理

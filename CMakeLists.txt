@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(robo_sync STATIC
     src/nearest_neighbor.cpp
     src/window_and_unique_matcher.cpp
+    src/multi_stream_matcher.cpp
 )
 target_include_directories(robo_sync PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(robo_sync PUBLIC cxx_std_17)
@@ -31,4 +32,12 @@ if(BUILD_TESTING)
         nearest_neighbor.window PROPERTIES LABELS "unit;window")
     set_tests_properties(
         nearest_neighbor.one_to_one PROPERTIES LABELS "unit;one_to_one")
+
+    add_executable(window_unique_multi_tests
+        tests/test_window_unique_multi.cpp
+    )
+    target_link_libraries(window_unique_multi_tests PRIVATE robo_sync)
+    add_test(NAME sync.window_unique_multi COMMAND window_unique_multi_tests)
+    set_tests_properties(
+        sync.window_unique_multi PROPERTIES LABELS "unit;window;one_to_one;multi_stream")
 endif()

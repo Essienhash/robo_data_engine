@@ -1,0 +1,135 @@
+#pragma once
+
+#include "include/sync/nearest_neighbor.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <stdexcept>
+#include <vector>
+
+namespace robo_sync {
+
+// B07 多路最小时间跨度同步结果
+struct MultiStreamMatch {
+    std::vector<size_t> indices; // 各路传感器选中的样本下标，长度等于流数量 M
+    uint64_t span_ns = 0;        // 该组帧的精确时间跨度: max_ts - min_ts
+};
+
+// B07 MultiStreamSpanMatcher：
+// - 支持 M >= 2 路按时间戳非降序排列的传感器流。
+// - 约束：每组匹配中每路各取 1 帧，满足 max_i(t_i) - min_i(t_i) <= tolerance_ns。
+// - 策略：不允许复用同一帧；命中容差窗口后，在局部范围内向前探测更小的 span，
+//   找到局部最小跨度后记录结果，并将该组选中的所有帧统一消费（不复用）。
+// - 复杂度：O(N_total * M)，在 M = 3~6 的典型多传感器场景下无需堆分配。
+class MultiStreamSpanMatcher {
+public:
+    explicit MultiStreamSpanMatcher(int64_t tolerance_ns);
+
+    int64_t tolerance_ns() const noexcept { return tolerance_ns_; }
+
+    std::vector<MultiStreamMatch> match(const std::vector<std::vector<int64_t>>& streams) const;
+
+    template <typename StreamContainer, typename Proj = detail::DefaultTimestampProj>
+    std::vector<MultiStreamMatch> match(const StreamContainer& streams, Proj proj = {}) const {
+        const size_t stream_count = streams.size();
+        if (stream_count < 2) {
+            throw std::invalid_argument("MultiStreamSpanMatcher requires at least 2 streams");
+        }
+
+        std::vector<size_t> sizes(stream_count, 0);
+        for (size_t s = 0; s < stream_count; ++s) {
+            using StreamIt = decltype(streams[s].begin());
+            detail::require_random_access_iterator<StreamIt>();
+
+            if (!detail::is_sorted_by_timestamp(streams[s].begin(), streams[s].end(), proj)) {
+                throw std::invalid_argument("all streams must be sorted in nondecreasing order");
+            }
+            sizes[s] = static_cast<size_t>(std::distance(streams[s].begin(), streams[s].end()));
+            if (sizes[s] == 0) {
+                return {};
+            }
+        }
+
+        const auto eval_window = [&](const std::vector<size_t>& cursors,
+                                     size_t& out_min_stream,
+                                     uint64_t& out_span) {
+            int64_t min_ts = proj(streams[0][cursors[0]]);
+            int64_t max_ts = min_ts;
+            out_min_stream = 0;
+
+            for (size_t s = 1; s < stream_count; ++s) {
+                const int64_t ts = proj(streams[s][cursors[s]]);
+                if (ts < min_ts) {
+                    min_ts = ts;
+                    out_min_stream = s;
+                }
+                if (ts > max_ts) {
+                    max_ts = ts;
+                }
+            }
+            out_span = detail::safe_abs_diff(max_ts, min_ts);
+        };
+
+        std::vector<MultiStreamMatch> results;
+        std::vector<size_t> idx(stream_count, 0);
+        const uint64_t tol = static_cast<uint64_t>(tolerance_ns_);
+
+        while (true) {
+            bool any_exhausted = false;
+            for (size_t s = 0; s < stream_count; ++s) {
+                if (idx[s] >= sizes[s]) {
+                    any_exhausted = true;
+                    break;
+                }
+            }
+            if (any_exhausted) {
+                break;
+            }
+
+            size_t min_stream = 0;
+            uint64_t span = 0;
+            eval_window(idx, min_stream, span);
+
+            if (span > tol) {
+                ++idx[min_stream];
+                continue;
+            }
+
+            // 命中容差窗口：局部向前探测更小的跨度（不复用已选帧）
+            std::vector<size_t> best_idx = idx;
+            uint64_t best_span = span;
+            std::vector<size_t> probe = idx;
+            size_t probe_min_stream = min_stream;
+
+            while (best_span > 0 && probe[probe_min_stream] + 1 < sizes[probe_min_stream]) {
+                ++probe[probe_min_stream];
+                size_t next_min_stream = 0;
+                uint64_t next_span = 0;
+                eval_window(probe, next_min_stream, next_span);
+
+                if (next_span < best_span) {
+                    best_span = next_span;
+                    best_idx = probe;
+                    probe_min_stream = next_min_stream;
+                } else {
+                    break;
+                }
+            }
+
+            results.push_back(MultiStreamMatch{best_idx, best_span});
+
+            // 严格不复用：消费本组选中的所有帧
+            for (size_t s = 0; s < stream_count; ++s) {
+                idx[s] = best_idx[s] + 1;
+            }
+        }
+
+        return results;
+    }
+
+private:
+    int64_t tolerance_ns_;
+};
+
+} // namespace robo_sync
