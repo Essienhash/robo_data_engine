@@ -19,19 +19,29 @@ enum class ConsumePolicy {
     AdvanceMinOnly
 };
 
+// B07 分组优化目标：
+// - GreedyMinSpan（默认）：命中容差窗口后在局部向前探测更小的 span，优先降低当前组跨度；
+//   注意该贪心策略不保证全局最大组数（例如 A={0,5}, B={4,6}, tol=10 时会选跨度为 1 的 (A1,B0)
+//   并消耗 A1，仅输出 1 组而非 (A0,B0),(A1,B1) 共 2 组）。
+// - MaxCardinality：命中容差窗口后直接取最早满足容差的组合，不做局部跳过探测；
+//   在 StrictAllAdvance 下可保证全局最大同步组数。
+enum class MultiStreamObjective {
+    GreedyMinSpan,
+    MaxCardinality
+};
+
 // B07 多路最小时间跨度同步结果
 struct MultiStreamMatch {
     std::vector<size_t> indices; // 各路传感器选中的样本下标，长度等于流数量 M
     uint64_t span_ns = 0;        // 该组帧的精确时间跨度: max_ts - min_ts
 };
 
-
 // B07 MultiStreamSpanMatcher：
 // - 支持 M >= 2 路按时间戳非降序排列的传感器流。
 // - 约束：每组匹配中每路各取 1 帧，满足 max_i(t_i) - min_i(t_i) <= tolerance_ns。
-// - 策略：不允许复用同一帧；命中容差窗口后，在局部范围内向前探测更小的 span，
-//   找到局部最小跨度后记录结果，并将该组选中的所有帧统一消费（不复用）。
-// - 复杂度：O(N_total * M)，在 M = 3~6 的典型多传感器场景下无需堆分配。
+// - 策略：默认采用 GreedyMinSpan + StrictAllAdvance（局部最小跨度贪心，可能漏掉后续组）；
+//   若业务要求不漏组（最大化同步组数），可传入 MultiStreamObjective::MaxCardinality。
+// - 复杂度：O(N_total * M)，在 M = 3~6 的典型多传感器场景下无需额外堆分配。
 class MultiStreamSpanMatcher {
 public:
     explicit MultiStreamSpanMatcher(int64_t tolerance_ns);
@@ -40,17 +50,35 @@ public:
 
     std::vector<MultiStreamMatch> match(
         const std::vector<std::vector<int64_t>>& streams,
-        ConsumePolicy policy = ConsumePolicy::StrictAllAdvance) const;
+        ConsumePolicy policy = ConsumePolicy::StrictAllAdvance,
+        MultiStreamObjective objective = MultiStreamObjective::GreedyMinSpan) const;
 
     template <typename StreamContainer, typename Proj = detail::DefaultTimestampProj,
-              typename = std::enable_if_t<!std::is_same<std::decay_t<Proj>, ConsumePolicy>::value>>
+              typename = std::enable_if_t<!std::is_same<std::decay_t<Proj>, ConsumePolicy>::value &&
+                                          !std::is_same<std::decay_t<Proj>, MultiStreamObjective>::value>>
     std::vector<MultiStreamMatch> match(const StreamContainer& streams, Proj proj = {}) const {
-        return match(streams, ConsumePolicy::StrictAllAdvance, proj);
+        return match(streams, ConsumePolicy::StrictAllAdvance, MultiStreamObjective::GreedyMinSpan, proj);
+    }
+
+    template <typename StreamContainer, typename Proj = detail::DefaultTimestampProj,
+              typename = std::enable_if_t<!std::is_same<std::decay_t<Proj>, MultiStreamObjective>::value>>
+    std::vector<MultiStreamMatch> match(const StreamContainer& streams,
+                                        ConsumePolicy policy,
+                                        Proj proj = {}) const {
+        return match(streams, policy, MultiStreamObjective::GreedyMinSpan, proj);
+    }
+
+    template <typename StreamContainer, typename Proj = detail::DefaultTimestampProj>
+    std::vector<MultiStreamMatch> match(const StreamContainer& streams,
+                                        MultiStreamObjective objective,
+                                        Proj proj = {}) const {
+        return match(streams, ConsumePolicy::StrictAllAdvance, objective, proj);
     }
 
     template <typename StreamContainer, typename Proj = detail::DefaultTimestampProj>
     std::vector<MultiStreamMatch> match(const StreamContainer& streams,
                                         ConsumePolicy policy,
+                                        MultiStreamObjective objective,
                                         Proj proj = {}) const {
         const size_t stream_count = streams.size();
         if (stream_count < 2) {
@@ -116,26 +144,28 @@ public:
                 continue;
             }
 
-            // 命中容差窗口：局部向前探测更小的跨度
+            // 命中容差窗口：GreedyMinSpan 在局部向前探测更小跨度；MaxCardinality 直接取最早有效组
             std::vector<size_t> best_idx = idx;
             uint64_t best_span = span;
             size_t best_min_stream = min_stream;
-            std::vector<size_t> probe = idx;
-            size_t probe_min_stream = min_stream;
+            if (objective == MultiStreamObjective::GreedyMinSpan) {
+                std::vector<size_t> probe = idx;
+                size_t probe_min_stream = min_stream;
 
-            while (best_span > 0 && probe[probe_min_stream] + 1 < sizes[probe_min_stream]) {
-                ++probe[probe_min_stream];
-                size_t next_min_stream = 0;
-                uint64_t next_span = 0;
-                eval_window(probe, next_min_stream, next_span);
+                while (best_span > 0 && probe[probe_min_stream] + 1 < sizes[probe_min_stream]) {
+                    ++probe[probe_min_stream];
+                    size_t next_min_stream = 0;
+                    uint64_t next_span = 0;
+                    eval_window(probe, next_min_stream, next_span);
 
-                if (next_span < best_span) {
-                    best_span = next_span;
-                    best_idx = probe;
-                    best_min_stream = next_min_stream;
-                    probe_min_stream = next_min_stream;
-                } else {
-                    break;
+                    if (next_span < best_span) {
+                        best_span = next_span;
+                        best_idx = probe;
+                        best_min_stream = next_min_stream;
+                        probe_min_stream = next_min_stream;
+                    } else {
+                        break;
+                    }
                 }
             }
 

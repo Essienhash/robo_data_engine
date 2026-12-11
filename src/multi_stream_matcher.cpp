@@ -7,9 +7,10 @@ MultiStreamSpanMatcher::MultiStreamSpanMatcher(int64_t tolerance_ns)
 
 std::vector<MultiStreamMatch> MultiStreamSpanMatcher::match(
     const std::vector<std::vector<int64_t>>& streams,
-    ConsumePolicy policy) const
+    ConsumePolicy policy,
+    MultiStreamObjective objective) const
 {
-    return match<std::vector<std::vector<int64_t>>>(streams, policy);
+    return match<std::vector<std::vector<int64_t>>>(streams, policy, objective);
 }
 
 } // namespace robo_sync

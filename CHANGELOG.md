@@ -4,6 +4,17 @@
 
 ---
 
+## [v0.1.8] - 2026-12-11
+
+### B07 分组优化目标明确化与竞争反例测试
+- **新增 `MultiStreamObjective` 枚举与语义文档** — `include/sync/multi_stream_matcher.hpp`, `src/multi_stream_matcher.cpp`
+  - 新增 `MultiStreamObjective::GreedyMinSpan`（默认，局部最小跨度贪心，注释中明确说明在竞争场景下可能漏组）与 `MultiStreamObjective::MaxCardinality`（取最早有效组，在 `StrictAllAdvance` 下保证全局最大同步组数）。
+- **补充竞争分组反例测试** — `tests/test_window_unique_multi.cpp`, `tests/test_multi_stream.cpp`
+  - 加入 `A={0,5}, B={4,6}, tol=10` 反例，验证 `GreedyMinSpan` 输出 1 组 `(A1,B0)` 而 `MaxCardinality` 输出最大 2 组 `(A0,B0)` 与 `(A1,B1)`。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **5/5 套件全部通过**（`sync.window_unique_multi` 73 checks、`sync.multi_stream` 73 checks，Failures: 0，总耗时 `4.96 sec`）。
+
 ## [v0.1.7] - 2026-12-10
 
 ### B07 消费策略扩展与第 5 套 CTest (`sync.multi_stream`)

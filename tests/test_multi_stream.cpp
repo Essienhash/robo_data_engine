@@ -131,6 +131,18 @@ void test_l2_normal_multi_stream_alignment() {
     check(proj_matches.size() == 2 && proj_matches[0].span_ns == 1 * static_cast<uint64_t>(kMs) &&
           proj_matches[1].indices[2] == 3,
           "L2: DefaultTimestampProj supports StampedSample zero-copy alignment");
+
+    // 竞争分组反例：A={0,5}, B={4,6}, tol=10
+    const MultiStreamSpanMatcher compete_matcher(10);
+    const std::vector<std::vector<int64_t>> compete_streams = {{0, 5}, {4, 6}};
+    const auto greedy_compete = compete_matcher.match(compete_streams, MultiStreamObjective::GreedyMinSpan);
+    const auto max_card_compete = compete_matcher.match(compete_streams, MultiStreamObjective::MaxCardinality);
+    check(greedy_compete.size() == 1 && greedy_compete[0].indices == std::vector<size_t>({1, 0}),
+          "L2: GreedyMinSpan outputs 1 group (A1,B0) on competing pair");
+    check(max_card_compete.size() == 2 &&
+          max_card_compete[0].indices == std::vector<size_t>({0, 0}) &&
+          max_card_compete[1].indices == std::vector<size_t>({1, 1}),
+          "L2: MaxCardinality outputs 2 groups (A0,B0) and (A1,B1)");
 }
 
 // L3 故障注入（T11 多路整体不同步）：注入 +80ms 时钟偏移（容差 20ms），输出必须为空

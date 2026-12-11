@@ -173,6 +173,25 @@ void test_b07_edge_cases_and_projection() {
         {std::numeric_limits<int64_t>::max()}
     });
     check(extreme.empty(), "B07 extreme: INT64_MIN vs INT64_MAX must not overflow to valid");
+
+    // 竞争分组反例：A={0,5}, B={4,6}, tol=10
+    // GreedyMinSpan 选择局部最小跨度 (A1,B0) 后耗尽 A，仅输出 1 组；
+    // MaxCardinality 取最早有效组 (A0,B0) 与 (A1,B1)，输出最大 2 组。
+    const MultiStreamSpanMatcher compete_matcher(10);
+    const std::vector<std::vector<int64_t>> compete_streams = {{0, 5}, {4, 6}};
+    const auto greedy_compete = compete_matcher.match(compete_streams, MultiStreamObjective::GreedyMinSpan);
+    check(greedy_compete.size() == 1 &&
+          greedy_compete[0].indices == std::vector<size_t>({1, 0}) &&
+          greedy_compete[0].span_ns == 1,
+          "B07 GreedyMinSpan picks local min span (A1,B0) and outputs 1 group");
+
+    const auto max_card_compete = compete_matcher.match(compete_streams, MultiStreamObjective::MaxCardinality);
+    check(max_card_compete.size() == 2 &&
+          max_card_compete[0].indices == std::vector<size_t>({0, 0}) &&
+          max_card_compete[0].span_ns == 4 &&
+          max_card_compete[1].indices == std::vector<size_t>({1, 1}) &&
+          max_card_compete[1].span_ns == 1,
+          "B07 MaxCardinality outputs both (A0,B0) and (A1,B1) = 2 groups");
 }
 
 } // namespace
