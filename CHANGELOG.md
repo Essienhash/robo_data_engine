@@ -4,6 +4,18 @@
 
 ---
 
+## [v0.1.7] - 2026-12-10
+
+### B07 消费策略扩展与第 5 套 CTest (`sync.multi_stream`)
+- **消费策略枚举 `ConsumePolicy`** — `include/sync/multi_stream_matcher.hpp`, `src/multi_stream_matcher.cpp`
+  - 新增 `ConsumePolicy::StrictAllAdvance`（默认，消费全部 $M$ 路帧）与 `ConsumePolicy::AdvanceMinOnly`（仅推进最早时间戳所在流），保留零拷贝 `DefaultTimestampProj` 支持。
+- **第 5 个 CTest 套件 `sync.multi_stream`** — `tests/test_multi_stream.cpp`, `CMakeLists.txt`
+  - 注册 `multi_stream_tests` 并覆盖 L1 边界（空流、单帧流、$M < 2$、负容差、极值防溢出）、L2 正常多路对齐（30Hz+30Hz+100Hz、`StrictAllAdvance`/`AdvanceMinOnly`、零拷贝投影）及 L3 T11 故障注入（+80ms 偏移/20ms 容差 100% 拒收）。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **5/5 套件全部通过**（`sync.multi_stream`：`Checks: 71, Failures: 0`）。
+- Release Benchmark（`./build/main`，`N=20000, Q=10000`）：`B01 Linear 121114 us` / `B02 Binary 323 us` / `B03 Two-Pointer 67 us`。
+
 ## [v0.1.6] - 2026-12-10
 
 ### B07 多路最小时间跨度同步与 B05–B07 联合测试

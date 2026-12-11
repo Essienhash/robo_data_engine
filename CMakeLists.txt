@@ -40,4 +40,12 @@ if(BUILD_TESTING)
     add_test(NAME sync.window_unique_multi COMMAND window_unique_multi_tests)
     set_tests_properties(
         sync.window_unique_multi PROPERTIES LABELS "unit;window;one_to_one;multi_stream")
+
+    add_executable(multi_stream_tests
+        tests/test_multi_stream.cpp
+    )
+    target_link_libraries(multi_stream_tests PRIVATE robo_sync)
+    add_test(NAME sync.multi_stream COMMAND multi_stream_tests)
+    set_tests_properties(
+        sync.multi_stream PROPERTIES LABELS "unit;multi_stream")
 endif()

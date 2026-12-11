@@ -6,15 +6,25 @@
 #include <cstdint>
 #include <iterator>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace robo_sync {
+
+// B07 消费策略：
+// - StrictAllAdvance：每组匹配完成后消费全部 M 路帧（严格不复用任何帧，下标严格递增）。
+// - AdvanceMinOnly：每组匹配完成后仅推进该组中最早时间戳所在的流（非最早流可继续参与后续组）。
+enum class ConsumePolicy {
+    StrictAllAdvance,
+    AdvanceMinOnly
+};
 
 // B07 多路最小时间跨度同步结果
 struct MultiStreamMatch {
     std::vector<size_t> indices; // 各路传感器选中的样本下标，长度等于流数量 M
     uint64_t span_ns = 0;        // 该组帧的精确时间跨度: max_ts - min_ts
 };
+
 
 // B07 MultiStreamSpanMatcher：
 // - 支持 M >= 2 路按时间戳非降序排列的传感器流。
@@ -28,10 +38,20 @@ public:
 
     int64_t tolerance_ns() const noexcept { return tolerance_ns_; }
 
-    std::vector<MultiStreamMatch> match(const std::vector<std::vector<int64_t>>& streams) const;
+    std::vector<MultiStreamMatch> match(
+        const std::vector<std::vector<int64_t>>& streams,
+        ConsumePolicy policy = ConsumePolicy::StrictAllAdvance) const;
+
+    template <typename StreamContainer, typename Proj = detail::DefaultTimestampProj,
+              typename = std::enable_if_t<!std::is_same<std::decay_t<Proj>, ConsumePolicy>::value>>
+    std::vector<MultiStreamMatch> match(const StreamContainer& streams, Proj proj = {}) const {
+        return match(streams, ConsumePolicy::StrictAllAdvance, proj);
+    }
 
     template <typename StreamContainer, typename Proj = detail::DefaultTimestampProj>
-    std::vector<MultiStreamMatch> match(const StreamContainer& streams, Proj proj = {}) const {
+    std::vector<MultiStreamMatch> match(const StreamContainer& streams,
+                                        ConsumePolicy policy,
+                                        Proj proj = {}) const {
         const size_t stream_count = streams.size();
         if (stream_count < 2) {
             throw std::invalid_argument("MultiStreamSpanMatcher requires at least 2 streams");
@@ -96,9 +116,10 @@ public:
                 continue;
             }
 
-            // 命中容差窗口：局部向前探测更小的跨度（不复用已选帧）
+            // 命中容差窗口：局部向前探测更小的跨度
             std::vector<size_t> best_idx = idx;
             uint64_t best_span = span;
+            size_t best_min_stream = min_stream;
             std::vector<size_t> probe = idx;
             size_t probe_min_stream = min_stream;
 
@@ -111,6 +132,7 @@ public:
                 if (next_span < best_span) {
                     best_span = next_span;
                     best_idx = probe;
+                    best_min_stream = next_min_stream;
                     probe_min_stream = next_min_stream;
                 } else {
                     break;
@@ -119,9 +141,21 @@ public:
 
             results.push_back(MultiStreamMatch{best_idx, best_span});
 
-            // 严格不复用：消费本组选中的所有帧
-            for (size_t s = 0; s < stream_count; ++s) {
-                idx[s] = best_idx[s] + 1;
+            if (policy == ConsumePolicy::StrictAllAdvance) {
+                // 严格不复用：消费本组选中的所有帧
+                for (size_t s = 0; s < stream_count; ++s) {
+                    idx[s] = best_idx[s] + 1;
+                }
+            } else {
+                // 仅推进最早时间戳所在的流（至少推进 best_min_stream 保证前向终止性）
+                const int64_t best_min_ts = proj(streams[best_min_stream][best_idx[best_min_stream]]);
+                for (size_t s = 0; s < stream_count; ++s) {
+                    if (proj(streams[s][best_idx[s]]) == best_min_ts) {
+                        idx[s] = best_idx[s] + 1;
+                    } else {
+                        idx[s] = best_idx[s];
+                    }
+                }
             }
         }
 
