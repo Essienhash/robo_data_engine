@@ -4,6 +4,22 @@
 
 ---
 
+## [v0.2.0] - 2026-12-18
+
+### A01–A04 时间序列质量分析（Phase 2 Step 1）
+- **新增时间质量报告与分析器** — `include/qa/temporal_quality.hpp`, `src/temporal_quality.cpp`
+  - 新增 `TemporalQualityReport`、`DropGap` 与 `TemporalQualityAnalyzer`，通过单次 $O(N)$ 零拷贝扫描统计单调性、回退/重复索引、有效间隔频率、均值/RMS 抖动及丢帧间隙。
+  - 提供 `(RandomIt first, RandomIt last, Proj)` 迭代器重载与容器重载，支持 `int64_t`、`StampedSample<T>` 及自定义投影；回退与重复边界相邻间隔不进入正向间隔与丢帧统计。
+- **测试与构建接入** — `tests/test_temporal_quality.cpp`, `CMakeLists.txt`
+  - 注册 CTest 套件 `qa.temporal_quality`（`temporal_quality_tests`），覆盖 T01（100Hz）、T03（回退隔离）、T04/T05（单/连续丢帧及 25ms 四舍五入边界）、T06（重复帧）、构造参数校验、迭代器/`std::deque`/自定义投影及 `INT64_MIN`/`INT64_MAX` 极值跨度。
+- **API 文档更新** — `docs/api_reference.md`
+  - 补充 `include/qa/temporal_quality.hpp`（A01–A04）结构说明、接口签名及异常/统计语义。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **6/6 套件全部通过**（`nearest_neighbor.core`、`nearest_neighbor.window`、`nearest_neighbor.one_to_one`、`sync.window_unique_multi`、`sync.multi_stream`、`qa.temporal_quality`，Failures: 0，总耗时 `0.85 sec`）。
+
+---
+
 ## [v0.1.9] - 2026-12-11
 
 ### API 参考文档与项目导览

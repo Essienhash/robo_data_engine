@@ -19,6 +19,7 @@ target_link_libraries(your_target PRIVATE robo_sync)
 | `include/sync/nearest_neighbor.hpp` | 数据结构（`StampedSample`、`MatchResult`、`SyncStats`）、B01 `LinearNearestNeighborMatcher`、B02/B03 `BinarySearchNearestNeighborMatcher`、`compute_sync_stats` |
 | `include/sync/window_and_unique_matcher.hpp` | B05 `TimeWindowMatcher`、B06 `OneToOneBatchMatcher` |
 | `include/sync/multi_stream_matcher.hpp` | B07 `MultiStreamSpanMatcher`、`MultiStreamMatch`、`ConsumePolicy`、`MultiStreamObjective` |
+| `include/qa/temporal_quality.hpp` | A01–A04 `TemporalQualityAnalyzer`、`TemporalQualityReport`、`DropGap` |
 
 ---
 
@@ -165,6 +166,25 @@ struct SyncStats {
     - `match(streams, objective, proj = {})`
     - `match(streams, policy, objective, proj = {})`
 - **前置检查**：流数量 $M < 2$ 或任一流未按非降序排列时，抛出 `std::invalid_argument`；任一流为空时返回空 `vector`。
+
+---
+
+### 4.6 A01–A04 `TemporalQualityAnalyzer`
+头文件：`include/qa/temporal_quality.hpp`
+
+- **辅助类型**：
+  - `struct DropGap { size_t start_index = 0; uint64_t interval_ns = 0; size_t estimated_dropped_frames = 0; };`
+    - `start_index`：发生长间隔的右端样本下标（`i-1` 到 `i` 之间）。
+  - `struct TemporalQualityReport`：包含 `total_samples`、`valid_intervals`、`is_monotonic`、`backward_jump_indices`（$t_i < t_{i-1}$）、`duplicate_indices`（$t_i == t_{i-1}$）、`actual_freq_hz`、`mean_interval_ms`、`jitter_std_ms`（`RMS(interval - expected_period)`）、`max_jitter_ms`、`estimated_dropped_frames`、`drop_gaps`。
+- **构造函数**：`TemporalQualityAnalyzer(int64_t expected_period_ns, int64_t drop_tolerance_ns);`
+  - `expected_period_ns <= 0` 或 `drop_tolerance_ns < 0` 时抛出 `std::invalid_argument`。
+- **核心接口**：
+  - `template <typename RandomIt, typename Proj = detail::DefaultTimestampProj> TemporalQualityReport analyze(RandomIt first, RandomIt last, Proj proj = {}) const`
+  - `template <typename Container, typename Proj = detail::DefaultTimestampProj> TemporalQualityReport analyze(const Container& samples, Proj proj = {}) const`
+- **算法语义**：
+  - 单次 $O(N)$ 零拷贝遍历完成 A01–A04 全部统计。
+  - 遇到回退或重复帧时记录索引，且**不跨越回退/重复边界推断间隔**，避免负间隔或恢复跳变污染平均频率与丢帧数。
+  - 正向间隔 `interval_ns > expected_period_ns + drop_tolerance_ns` 时，按最近周期倍数四舍五入估算丢失帧数。
 
 ---
 

@@ -8,6 +8,7 @@ add_library(robo_sync STATIC
     src/nearest_neighbor.cpp
     src/window_and_unique_matcher.cpp
     src/multi_stream_matcher.cpp
+    src/temporal_quality.cpp
 )
 target_include_directories(robo_sync PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(robo_sync PUBLIC cxx_std_17)
@@ -48,4 +49,9 @@ if(BUILD_TESTING)
     add_test(NAME sync.multi_stream COMMAND multi_stream_tests)
     set_tests_properties(
         sync.multi_stream PROPERTIES LABELS "unit;multi_stream")
+
+    add_executable(temporal_quality_tests tests/test_temporal_quality.cpp)
+    target_link_libraries(temporal_quality_tests PRIVATE robo_sync)
+    add_test(NAME qa.temporal_quality COMMAND temporal_quality_tests)
+    set_tests_properties(qa.temporal_quality PROPERTIES LABELS "unit;qa;temporal_quality")
 endif()

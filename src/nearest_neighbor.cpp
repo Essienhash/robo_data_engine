@@ -5,6 +5,7 @@
 
 namespace robo_sync {
 
+// 容差合规性校验
 LinearNearestNeighborMatcher::LinearNearestNeighborMatcher(int64_t tolerance_ns)
     : tolerance_ns_(detail::validate_tolerance(tolerance_ns)) {}
 
