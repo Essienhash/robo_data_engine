@@ -22,6 +22,7 @@ target_link_libraries(your_target PRIVATE robo_sync)
 | `include/qa/temporal_quality.hpp` | A01–A04 `TemporalQualityAnalyzer`、`TemporalQualityReport`、`DropGap` |
 | `include/qa/sliding_window_stats.hpp` | A05 `SlidingWindowStats`、`SlidingWindowSnapshot` |
 | `include/qa/reorder_buffer.hpp` | A06 `sort_by_timestamp_stable`、`BoundedReorderBuffer` |
+| `include/calib/clock_calibration.hpp` | C01 `apply_fixed_offset`、C02/C03 `LinearClockCalibrator`、`ClockCalibrationResult` |
 
 ---
 
@@ -216,6 +217,23 @@ struct SyncStats {
     - `max_capacity > 0` 时严格受限：每次 `push_and_pop` 会先用新帧时间戳推进水位线并排空所有 `ts <= watermark` 的就绪旧帧；若排空后仍满载，则 `ForceEmitOldest` 入堆并强制弹出堆顶最旧帧，`DropNewest` 丢弃新帧并计入 `dropped_overflow_frames()`（避免满载后因水位线停滞而永久阻塞）。
   - 核心接口：`push(T item)`、`push_and_pop(T item, std::vector<T>& out)`、`flush()`、`flush(std::vector<T>& out)`、`reset()`、`buffered_size()`、`max_capacity()`、`overflow_policy()`、`dropped_late_frames()`、`dropped_overflow_frames()`。
   - 水位线与稳定性：`watermark = saturating_sub_nonnegative(max_seen_ts, max_delay_ns)`，弹出所有 `ts <= watermark` 的就绪帧；同时间戳按入队序号保序，堆清空时自动重置序号为 0（极端非空满额时原地压缩重编号防回绕）；晚于 `last_emitted_ts` 到达的超时迟到帧默认丢弃并计入 `dropped_late_frames()`。
+
+---
+
+### 4.9 C01–C03 `apply_fixed_offset` & `LinearClockCalibrator`
+头文件：`include/calib/clock_calibration.hpp`
+
+- **C01 固定时钟偏移补偿**：
+  - `int64_t apply_fixed_offset(int64_t timestamp_ns, int64_t offset_ns) noexcept`
+  - `apply_fixed_offset(RandomIt first, RandomIt last, int64_t offset_ns, Accessor accessor = {})`（原地零拷贝）
+  - `apply_fixed_offset(Container& seq, int64_t offset_ns, Accessor accessor = {})`（原地零拷贝，默认支持 `int64_t` 与 `StampedSample<T>`）
+  - 内部复用 `saturating_add_nonnegative` / `saturating_sub_nonnegative` 并安全处理 `INT64_MIN` 偏移，彻底避免溢出 UB。
+- **C02 / C03 线性时钟校准 `LinearClockCalibrator`**：
+  - `ClockCalibrationResult fit(slave_ts, master_ts, slave_proj = {}, master_proj = {})`（支持迭代器区间与容器双重载）：
+    - 先相对首样本锚点 `(x0, y0)` 做整数平移，再按均值中心化计算 $a = \frac{\sum dx \cdot dy}{\sum dx^2}$ 与截距 $b$，在 Unix 纳秒纪元时间戳（`~1.7e18 ns`）下仍保持亚纳秒级拟合精度。
+    - 返回 `ClockCalibrationResult { slope, drift_ppm, offset_ns, rmse_ms, max_abs_error_ms, sample_count }`。
+    - 长度不等、样本数 `< 2` 或所有 `slave_ts` 相同（$\sum dx^2 = 0$）时抛出 `std::invalid_argument`。
+  - `int64_t transform(int64_t slave_ts) const`：将从设备时间戳映射至主时钟基准（饱和防溢出）；未调用 `fit()` 前调用抛出 `std::logic_error`。
 
 ---
 

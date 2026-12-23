@@ -15,9 +15,13 @@
 - **B06 `OneToOneBatchMatcher`**（`window_and_unique_matcher.hpp`）：滑动窗口 + 树状数组 DP 实现严格一对一全局最优匹配（最大基数优先、总绝对误差最小次之）。
 - **B07 `MultiStreamSpanMatcher`**（`multi_stream_matcher.hpp`）：$M \ge 2$ 路传感器流最小时间跨度同步，支持 `ConsumePolicy` 与 `MultiStreamObjective`。
 
+### 3. 时钟偏移与漂移校准（`include/calib/`）
+- **C01 `apply_fixed_offset`**（`clock_calibration.hpp`）：基于饱和加减法的固定时钟偏移补偿（支持单点与容器原地零拷贝修改）。
+- **C02/C03 `LinearClockCalibrator`**（`clock_calibration.hpp`）：基于锚点平移 + 均值中心化的最小二乘线性时钟漂移拟合（输出 `slope`、`drift_ppm`、`rmse_ms`、`max_abs_error_ms`）与高精度时间戳映射 `transform()`。
+
 ## 快速构建与测试
 
-### 一键运行全量 CTest（7 个测试套件）并生成测试报告
+### 一键运行全量 CTest（8 个测试套件）并生成测试报告
 ```bash
 ./scripts/run_tests.sh
 ```

@@ -4,6 +4,20 @@
 
 ---
 
+## [v0.3.0] - 2026-12-23
+
+### C01–C03 时钟偏移与漂移校准（Phase 3）
+- **新增时钟校准模块** — `include/calib/clock_calibration.hpp`
+  - **C01 `apply_fixed_offset`**：复用饱和加减法并安全处理 `INT64_MIN` 偏移，提供单时间戳与随机访问区间/容器原地零拷贝偏移补偿（支持 `int64_t` 与 `StampedSample<T>`）。
+  - **C02/C03 `LinearClockCalibrator`**：实现锚点平移 + 均值中心化最小二乘拟合 `fit(slave_ts, master_ts)`，输出 `slope`、`drift_ppm`、`offset_ns`、`rmse_ms`、`max_abs_error_ms`；提供饱和防溢出映射 `transform(slave_ts)`，在 `~1.7e18 ns` 纪元时间戳下保持亚纳秒精度。
+- **第 8 个 CTest 套件 `calib.clock_calibration`** — `tests/test_clock_calibration.cpp`, `CMakeLists.txt`
+  - 覆盖 L1 边界校验（样本数 `< 2`、长度不等、$\sum dx^2 = 0$、未拟合调用、极值饱和防溢出）、L2 T07（+50ms 固定偏移归零）及 L3 T08（60s +15ms/min 漂移含噪声拟合收敛与 Unix 纪元精度）。
+- **文档更新** — `docs/api_reference.md`, `README.md`
+  - 补充 C01–C03 API 文档与项目概览。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **8/8 套件全部通过**（`calib.clock_calibration`：`Checks: 19, Failures: 0`，总耗时 `2.94 sec`）。
+
 ## [v0.2.3] - 2026-12-23
 
 ### A06 `DropNewest` 水位线防卡死修复与 README 同步
