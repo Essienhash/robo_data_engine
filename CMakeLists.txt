@@ -9,6 +9,7 @@ add_library(robo_sync STATIC
     src/window_and_unique_matcher.cpp
     src/multi_stream_matcher.cpp
     src/temporal_quality.cpp
+    src/sliding_window_stats.cpp
 )
 target_include_directories(robo_sync PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(robo_sync PUBLIC cxx_std_17)
@@ -54,4 +55,9 @@ if(BUILD_TESTING)
     target_link_libraries(temporal_quality_tests PRIVATE robo_sync)
     add_test(NAME qa.temporal_quality COMMAND temporal_quality_tests)
     set_tests_properties(qa.temporal_quality PROPERTIES LABELS "unit;qa;temporal_quality")
+
+    add_executable(qa_online_reorder_tests tests/test_qa_online_reorder.cpp)
+    target_link_libraries(qa_online_reorder_tests PRIVATE robo_sync)
+    add_test(NAME qa.online_reorder COMMAND qa_online_reorder_tests)
+    set_tests_properties(qa.online_reorder PROPERTIES LABELS "unit;qa;sliding_window;reorder")
 endif()

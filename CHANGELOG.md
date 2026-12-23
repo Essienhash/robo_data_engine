@@ -4,6 +4,20 @@
 
 ---
 
+## [v0.2.1] - 2026-12-23
+
+### A05 在线滑动窗口统计与 A06 离线/在线时间重排（Phase 2 Step 2）
+- **A05 `SlidingWindowStats`** — `include/qa/sliding_window_stats.hpp`, `src/sliding_window_stats.cpp`
+  - 新增定长环形缓冲区与 128 位无符号累加器，支持 $O(1)$ 增量更新 `push_interval(interval_ns, is_dropped)`，实时输出 `local_freq_hz`、`local_mean_interval_ms`、`local_drop_rate` 及 `snapshot()`。
+- **A06 `sort_by_timestamp_stable` / `BoundedReorderBuffer`** — `include/qa/reorder_buffer.hpp`
+  - 离线稳定重排：封装 `std::stable_sort`，支持随机访问迭代器区间与容器重载及 `DefaultTimestampProj` 零拷贝投影。
+  - 在线有界延迟重排：基于小顶堆 + 入队序号稳定排序 + 饱和水位线弹出，超时迟到帧丢弃并计入 `dropped_late_frames()`，支持 `flush()` 排空。
+- **闭环测试与文档同步** — `tests/test_qa_online_reorder.cpp`, `CMakeLists.txt`, `docs/api_reference.md`
+  - 注册第 7 个 CTest 套件 `qa.online_reorder`，覆盖 A05 滑窗/溢出边界、A06 离线与在线重排稳定性，以及“A01–A04 检测 → A06 重排 → B02/B07 同步”端到端闭环验证。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **7/7 套件全部通过**（`qa.online_reorder`：`Checks: 24, Failures: 0`，总耗时 `1.05 sec`）。
+
 ## [v0.2.0] - 2026-12-18
 
 ### A01–A04 时间序列质量分析（Phase 2 Step 1）

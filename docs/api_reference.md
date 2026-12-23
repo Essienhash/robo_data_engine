@@ -20,6 +20,8 @@ target_link_libraries(your_target PRIVATE robo_sync)
 | `include/sync/window_and_unique_matcher.hpp` | B05 `TimeWindowMatcher`、B06 `OneToOneBatchMatcher` |
 | `include/sync/multi_stream_matcher.hpp` | B07 `MultiStreamSpanMatcher`、`MultiStreamMatch`、`ConsumePolicy`、`MultiStreamObjective` |
 | `include/qa/temporal_quality.hpp` | A01–A04 `TemporalQualityAnalyzer`、`TemporalQualityReport`、`DropGap` |
+| `include/qa/sliding_window_stats.hpp` | A05 `SlidingWindowStats`、`SlidingWindowSnapshot` |
+| `include/qa/reorder_buffer.hpp` | A06 `sort_by_timestamp_stable`、`BoundedReorderBuffer` |
 
 ---
 
@@ -185,6 +187,32 @@ struct SyncStats {
   - 单次 $O(N)$ 零拷贝遍历完成 A01–A04 全部统计。
   - 遇到回退或重复帧时记录索引，且**不跨越回退/重复边界推断间隔**，避免负间隔或恢复跳变污染平均频率与丢帧数。
   - 正向间隔 `interval_ns > expected_period_ns + drop_tolerance_ns` 时，按最近周期倍数四舍五入估算丢失帧数。
+
+---
+
+### 4.7 A05 `SlidingWindowStats`
+头文件：`include/qa/sliding_window_stats.hpp`
+
+- **构造函数**：`explicit SlidingWindowStats(size_t window_capacity);`（`window_capacity == 0` 抛 `std::invalid_argument`）。
+- **核心接口**：
+  - `void push_interval(uint64_t interval_ns, bool is_dropped = false) noexcept`：$O(1)$ 写入环形缓冲并增量更新 128 位累加器与丢帧计数。
+  - `double local_mean_interval_ms() const noexcept`、`double local_freq_hz() const noexcept`、`double local_drop_rate() const noexcept`
+  - `SlidingWindowSnapshot snapshot() const noexcept`：一次性返回当前窗口健康度快照。
+  - `void reset() noexcept`、`size_t capacity() const noexcept`、`size_t size() const noexcept`、`bool full() const noexcept`。
+
+---
+
+### 4.8 A06 `sort_by_timestamp_stable` & `BoundedReorderBuffer`
+头文件：`include/qa/reorder_buffer.hpp`
+
+- **离线稳定重排**：
+  - `sort_by_timestamp_stable(RandomIt first, RandomIt last, Proj proj = {})`
+  - `sort_by_timestamp_stable(Container& seq, Proj proj = {})`
+  - 基于 `std::stable_sort`，按时间戳非降序重排并严格保持同时间戳的原始到达顺序。
+- **在线有界延迟重排 `BoundedReorderBuffer<T, Proj = detail::DefaultTimestampProj>`**：
+  - 构造：`explicit BoundedReorderBuffer(int64_t max_delay_ns, Proj proj = {})`（`max_delay_ns < 0` 抛 `std::invalid_argument`）。
+  - 核心接口：`push(T item)`、`push_and_pop(T item, std::vector<T>& out)`、`flush()`、`flush(std::vector<T>& out)`、`reset()`、`buffered_size()`、`dropped_late_frames()`。
+  - 水位线：`watermark = saturating_sub_nonnegative(max_seen_ts, max_delay_ns)`，弹出所有 `ts <= watermark` 的就绪帧；同时间戳按入队序号保序；晚于 `last_emitted_ts` 到达的超时迟到帧默认丢弃并计入 `dropped_late_frames()`。
 
 ---
 
