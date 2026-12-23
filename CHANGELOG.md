@@ -4,6 +4,18 @@
 
 ---
 
+## [v0.2.3] - 2026-12-23
+
+### A06 `DropNewest` 水位线防卡死修复与 README 同步
+- **修复 `DropNewest` 满载卡死风险** — `include/qa/reorder_buffer.hpp`, `tests/test_qa_online_reorder.cpp`, `docs/api_reference.md`
+  - 调整 `BoundedReorderBuffer::push_and_pop` 顺序：先用新到达帧推进 `max_seen_ts_` 并按最新水位线排空所有 `ts <= watermark` 的已就绪旧帧，再判定 `DropNewest` 容量满载，确保收到更大时间戳时可立即解阻并恢复出队。
+  - 在 `tests/test_qa_online_reorder.cpp` 中补充“满载状态下收到较大时间戳恢复出队”测试用例，并在 API 文档中明确该语义。
+- **同步项目首页文档** — `README.md`
+  - 更新项目概览与核心能力列表，完整覆盖 A01–A06 时间质量分析/重排模块与 B01–B03/B05–B07 时间同步模块及 7 个 CTest 套件说明。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **7/7 套件全部通过**（`qa.online_reorder`：`Checks: 45, Failures: 0`，总耗时 `1.90 sec`）。
+
 ## [v0.2.2] - 2026-12-23
 
 ### A06 有界容量保护、序号防回绕与底层堆重构

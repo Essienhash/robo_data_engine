@@ -189,7 +189,7 @@ void test_a06_bounded_reorder_buffer() {
     check(force_out.size() == 6 && force_out[3].data == 4 && force_out[4].data == 5 && force_out[5].data == 6,
           "A06 ForceEmitOldest: flush emits remaining 3 frames in FIFO order");
 
-    // 2. 时间戳停滞 + 容量上限：DropNewest 策略（满载后丢弃新帧并计数）
+    // 2. 时间戳停滞 + 容量上限：DropNewest 策略（满载后丢弃停滞新帧，收到更大时间戳时推进水位线恢复出队）
     BoundedReorderBuffer<StampedSample<int>> drop_buf(
         50 * kMs, detail::DefaultTimestampProj{}, 3, ReorderOverflowPolicy::DropNewest);
     std::vector<StampedSample<int>> drop_out;
@@ -199,9 +199,14 @@ void test_a06_bounded_reorder_buffer() {
     }
     check(drop_out.empty() && drop_buf.dropped_overflow_frames() == 3,
           "A06 DropNewest: drops 3 overflow frames on stagnant timestamps");
+    // 满载状态下收到时间戳 160ms（watermark=110ms >= 100ms），应先弹出 3 条旧帧，再接纳 160ms 帧而不卡死
+    drop_buf.push_and_pop({160 * kMs, 7}, drop_out);
+    check(drop_out.size() == 3 && drop_out[0].data == 1 && drop_out[1].data == 2 && drop_out[2].data == 3 &&
+          drop_buf.buffered_size() == 1 && drop_buf.dropped_overflow_frames() == 3,
+          "A06 DropNewest: larger timestamp advances watermark, drains old frames, and unblocks buffer");
     drop_buf.flush(drop_out);
-    check(drop_out.size() == 3 && drop_out[0].data == 1 && drop_out[1].data == 2 && drop_out[2].data == 3,
-          "A06 DropNewest: preserves first 3 frames");
+    check(drop_out.size() == 4 && drop_out[3].timestamp_ns == 160 * kMs && drop_out[3].data == 7,
+          "A06 DropNewest: recovered frame 7 is emitted on flush");
 
     // 3. max_delay_ns == 0 直通单调过滤 & reset() 复用
     BoundedReorderBuffer<int64_t> zero_delay(0);

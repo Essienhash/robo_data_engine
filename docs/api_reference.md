@@ -213,7 +213,7 @@ struct SyncStats {
   - 构造：`explicit BoundedReorderBuffer(int64_t max_delay_ns, Proj proj = {}, size_t max_capacity = 0, ReorderOverflowPolicy overflow_policy = ReorderOverflowPolicy::ForceEmitOldest)`（`max_delay_ns < 0` 抛 `std::invalid_argument`）。
   - 容量与满载策略：
     - `max_capacity == 0` 表示不限制堆内缓冲数量（当输入时间戳长期停滞时内存可能持续增长）。
-    - `max_capacity > 0` 时严格受限：满载时 `ForceEmitOldest` 入堆并强制弹出堆顶最旧帧；`DropNewest` 直接丢弃新帧并计入 `dropped_overflow_frames()`。
+    - `max_capacity > 0` 时严格受限：每次 `push_and_pop` 会先用新帧时间戳推进水位线并排空所有 `ts <= watermark` 的就绪旧帧；若排空后仍满载，则 `ForceEmitOldest` 入堆并强制弹出堆顶最旧帧，`DropNewest` 丢弃新帧并计入 `dropped_overflow_frames()`（避免满载后因水位线停滞而永久阻塞）。
   - 核心接口：`push(T item)`、`push_and_pop(T item, std::vector<T>& out)`、`flush()`、`flush(std::vector<T>& out)`、`reset()`、`buffered_size()`、`max_capacity()`、`overflow_policy()`、`dropped_late_frames()`、`dropped_overflow_frames()`。
   - 水位线与稳定性：`watermark = saturating_sub_nonnegative(max_seen_ts, max_delay_ns)`，弹出所有 `ts <= watermark` 的就绪帧；同时间戳按入队序号保序，堆清空时自动重置序号为 0（极端非空满额时原地压缩重编号防回绕）；晚于 `last_emitted_ts` 到达的超时迟到帧默认丢弃并计入 `dropped_late_frames()`。
 

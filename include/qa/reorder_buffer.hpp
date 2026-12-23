@@ -80,15 +80,24 @@ public:
             return;
         }
 
+        if (!has_seen_ || ts > max_seen_ts_) {
+            max_seen_ts_ = ts;
+            has_seen_ = true;
+        }
+
+        // 先按最新水位线排空已就绪旧帧，避免 DropNewest 满载时被滞留帧永久阻塞
+        const int64_t watermark = detail::saturating_sub_nonnegative(max_seen_ts_, max_delay_ns_);
+        while (!heap_.empty() && heap_.front().timestamp_ns <= watermark) {
+            emit_top(out);
+        }
+        if (heap_.empty()) {
+            next_seq_ = 0;
+        }
+
         if (max_capacity_ > 0 && heap_.size() >= max_capacity_ &&
             overflow_policy_ == ReorderOverflowPolicy::DropNewest) {
             ++dropped_overflow_frames_;
             return;
-        }
-
-        if (!has_seen_ || ts > max_seen_ts_) {
-            max_seen_ts_ = ts;
-            has_seen_ = true;
         }
 
         if (next_seq_ == std::numeric_limits<uint64_t>::max()) {
@@ -102,7 +111,6 @@ public:
             emit_top(out);
         }
 
-        const int64_t watermark = detail::saturating_sub_nonnegative(max_seen_ts_, max_delay_ns_);
         while (!heap_.empty() && heap_.front().timestamp_ns <= watermark) {
             emit_top(out);
         }
