@@ -4,6 +4,21 @@
 
 ---
 
+## [v0.2.2] - 2026-12-23
+
+### A06 有界容量保护、序号防回绕与底层堆重构
+- **A06 `BoundedReorderBuffer` 加固** — `include/qa/reorder_buffer.hpp`
+  - 新增可选容量上限 `max_capacity`（默认 `0` 无界，文档已明确）与满载策略枚举 `ReorderOverflowPolicy`（`ForceEmitOldest` / `DropNewest`）及 `dropped_overflow_frames()` 统计，防止时间戳停滞导致的 OOM。
+  - 底层由 `std::priority_queue` 改为 `std::vector<HeapNode>` + `std::push_heap` / `std::pop_heap`，彻底移除 `const_cast` 强转移动并支持构造期 `reserve` 与 `reset()` 复用容量。
+  - 增加空堆自动归零 `next_seq_ = 0` 及极端 `UINT64_MAX` 原地压缩重编号 `compact_sequences()`，消除序号回绕破坏稳定性的理论风险。
+- **A05 快照微优化** — `src/sliding_window_stats.cpp`
+  - `SlidingWindowStats::snapshot()` 内单次计算 `mean_ns`，避免重复除法。
+- **测试与文档同步** — `tests/test_qa_online_reorder.cpp`, `docs/api_reference.md`
+  - 补充时间戳停滞满载（`ForceEmitOldest` & `DropNewest`）、`max_delay_ns == 0` 直通单调过滤、`reset()` 复用及“晚于水位线但保持单调”的边界测试。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **7/7 套件全部通过**（`qa.online_reorder`：`Checks: 44, Failures: 0`，总耗时 `7.63 sec`）。
+
 ## [v0.2.1] - 2026-12-23
 
 ### A05 在线滑动窗口统计与 A06 离线/在线时间重排（Phase 2 Step 2）

@@ -68,9 +68,15 @@ SlidingWindowSnapshot SlidingWindowStats::snapshot() const noexcept {
     SlidingWindowSnapshot snap;
     snap.sample_count = count_;
     snap.dropped_count = dropped_count_;
-    snap.local_mean_interval_ms = local_mean_interval_ms();
-    snap.local_freq_hz = local_freq_hz();
-    snap.local_drop_rate = local_drop_rate();
+    if (count_ == 0) {
+        return snap;
+    }
+    const long double mean_ns = interval_sum_ns_.to_long_double() / static_cast<long double>(count_);
+    snap.local_mean_interval_ms = static_cast<double>(mean_ns / 1'000'000.0L);
+    if (!interval_sum_ns_.is_zero()) {
+        snap.local_freq_hz = static_cast<double>(1'000'000'000.0L / mean_ns);
+    }
+    snap.local_drop_rate = static_cast<double>(dropped_count_) / static_cast<double>(count_);
     return snap;
 }
 

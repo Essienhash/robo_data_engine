@@ -174,6 +174,58 @@ void test_a06_bounded_reorder_buffer() {
     const auto r_min = min_buf.push(std::numeric_limits<int64_t>::min());
     check(r_min.size() == 1 && r_min[0] == std::numeric_limits<int64_t>::min(),
           "A06 online: INT64_MIN watermark saturates safely without underflow");
+
+    // 1. 时间戳停滞 + 容量上限：ForceEmitOldest 策略（不 OOM、按入队序强制弹出最旧帧）
+    BoundedReorderBuffer<StampedSample<int>> force_buf(
+        50 * kMs, detail::DefaultTimestampProj{}, 3, ReorderOverflowPolicy::ForceEmitOldest);
+    std::vector<StampedSample<int>> force_out;
+    for (int i = 1; i <= 6; ++i) {
+        force_buf.push_and_pop({100 * kMs, i}, force_out);
+        check(force_buf.buffered_size() <= 3, "A06 ForceEmitOldest: buffered_size stays <= max_capacity");
+    }
+    check(force_out.size() == 3 && force_out[0].data == 1 && force_out[1].data == 2 && force_out[2].data == 3,
+          "A06 ForceEmitOldest: stagnant timestamps emit oldest frames in FIFO order");
+    force_buf.flush(force_out);
+    check(force_out.size() == 6 && force_out[3].data == 4 && force_out[4].data == 5 && force_out[5].data == 6,
+          "A06 ForceEmitOldest: flush emits remaining 3 frames in FIFO order");
+
+    // 2. 时间戳停滞 + 容量上限：DropNewest 策略（满载后丢弃新帧并计数）
+    BoundedReorderBuffer<StampedSample<int>> drop_buf(
+        50 * kMs, detail::DefaultTimestampProj{}, 3, ReorderOverflowPolicy::DropNewest);
+    std::vector<StampedSample<int>> drop_out;
+    for (int i = 1; i <= 6; ++i) {
+        drop_buf.push_and_pop({100 * kMs, i}, drop_out);
+        check(drop_buf.buffered_size() <= 3, "A06 DropNewest: buffered_size stays <= max_capacity");
+    }
+    check(drop_out.empty() && drop_buf.dropped_overflow_frames() == 3,
+          "A06 DropNewest: drops 3 overflow frames on stagnant timestamps");
+    drop_buf.flush(drop_out);
+    check(drop_out.size() == 3 && drop_out[0].data == 1 && drop_out[1].data == 2 && drop_out[2].data == 3,
+          "A06 DropNewest: preserves first 3 frames");
+
+    // 3. max_delay_ns == 0 直通单调过滤 & reset() 复用
+    BoundedReorderBuffer<int64_t> zero_delay(0);
+    std::vector<int64_t> zd_out;
+    zero_delay.push_and_pop(10, zd_out);
+    zero_delay.push_and_pop(5, zd_out);  // 低于 last_emitted_ts=10 -> 丢弃
+    zero_delay.push_and_pop(20, zd_out);
+    check(zd_out == std::vector<int64_t>({10, 20}) && zero_delay.dropped_late_frames() == 1 && zero_delay.empty(),
+          "A06 max_delay==0: immediately emits monotonic frames and drops out-of-order frames");
+    zero_delay.reset();
+    check(zero_delay.empty() && zero_delay.dropped_late_frames() == 0 && zero_delay.dropped_overflow_frames() == 0,
+          "A06 reset: clears state and counters");
+    check(zero_delay.push(1) == std::vector<int64_t>({1}),
+          "A06 reset: accepts smaller timestamps cleanly after reset");
+
+    // 4. 晚于 watermark 但 >= last_emitted_ts 的帧仍被保留并保持单调输出
+    BoundedReorderBuffer<int64_t> mono_buf(20);
+    std::vector<int64_t> mono_out;
+    mono_buf.push_and_pop(10, mono_out);
+    mono_buf.push_and_pop(100, mono_out); // watermark=80 -> 弹出 10 (last_emitted=10)
+    mono_buf.push_and_pop(50, mono_out);  // 10 <= 50 < 80 -> 不破坏单调性，立即输出 50
+    mono_buf.flush(mono_out);
+    check(mono_out == std::vector<int64_t>({10, 50, 100}) && mono_buf.dropped_late_frames() == 0,
+          "A06 online: frame between last_emitted_ts and watermark is retained monotonically");
 }
 
 void test_end_to_end_detect_reorder_sync_pipeline() {
