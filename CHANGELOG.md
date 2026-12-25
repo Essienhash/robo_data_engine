@@ -4,6 +4,22 @@
 
 ---
 
+## [v0.3.2] - 2026-12-25
+
+### D01–D05 线性插值、ZOH、四元数 SLERP 与统一重采样
+- **新增重采样模块** — `include/calib/resampler.hpp`
+  - **D01 + D05 `interpolate_linear`**：支持 `double`、`std::array<double, N>` 与 `std::vector<double>` 线性插值，采用无符号差值校验 `t1 - t0 <= max_gap_ns` 防止跨大段丢帧捏造数据。
+  - **D02 `zero_order_hold`**：严格因果的零阶保持（`t >= t0` 且 `t - t0 <= max_gap_ns`），适用于离散控制指令与状态对齐。
+  - **D04 `Quaternion` / `slerp_quaternion` / `interpolate_slerp`**：自动单位化、负点积取反保证最短球面路径、`dot > 1 - 1e-6` 自动退化为 NLERP 防除零。
+  - **D03 `TimeSeriesResampler`**：统一按目标时间轴批量输出带质量标记（`RAW` / `INTERPOLATED` / `ZOH` / `INVALID_GAP`）的 `ResampledSample<T>`，为 F05 质量标签生成铺垫接口。
+- **第 9 个 CTest 套件 `calib.resampler`** — `tests/test_resampler.cpp`, `CMakeLists.txt`
+  - 覆盖标量/定长/动态向量插值、D05 大丢帧拒收与极值防溢出、ZOH 因果性、SLERP 最短路径与 NLERP 退化，以及含丢帧间隙的均匀时间轴批量重采样。
+- **文档更新** — `docs/api_reference.md`, `README.md`
+  - 补充 D01–D05 API 文档与项目概览。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **9/9 套件全部通过**（`calib.resampler`：`Checks: 32, Failures: 0`，总耗时 `3.46 sec`）。
+
 ## [v0.3.1] - 2026-12-25
 
 ### C02/C03 极值跨度饱和、截距精度与正斜率约束修复

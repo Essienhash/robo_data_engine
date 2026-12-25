@@ -23,6 +23,7 @@ target_link_libraries(your_target PRIVATE robo_sync)
 | `include/qa/sliding_window_stats.hpp` | A05 `SlidingWindowStats`、`SlidingWindowSnapshot` |
 | `include/qa/reorder_buffer.hpp` | A06 `sort_by_timestamp_stable`、`BoundedReorderBuffer` |
 | `include/calib/clock_calibration.hpp` | C01 `apply_fixed_offset`、C02/C03 `LinearClockCalibrator`、`ClockCalibrationResult` |
+| `include/calib/resampler.hpp` | D01–D05 `interpolate_linear`、`zero_order_hold`、`slerp_quaternion`、`interpolate_slerp`、`TimeSeriesResampler`、`Quaternion`、`ResampledSample`、`ResampleQuality` |
 
 ---
 
@@ -234,6 +235,26 @@ struct SyncStats {
     - 返回 `ClockCalibrationResult { slope, drift_ppm, offset_ns, rmse_ms, max_abs_error_ms, sample_count }`。
     - 长度不等、样本数 `< 2`、所有 `slave_ts` 相同（$\sum dx^2 = 0$）或拟合斜率 `slope <= 0`（要求时钟正向运行）时抛出 `std::invalid_argument`，且保持原拟合状态不变。
   - `int64_t transform(int64_t slave_ts) const`：在最终结果处执行饱和防溢出，保留 `INT64_MIN` 至 `INT64_MAX` 完整 $2^{64}-1$ 跨度；未调用 `fit()` 前调用抛出 `std::logic_error`。
+
+---
+
+### 4.10 D01–D05 插值、ZOH、SLERP 与统一重采样
+头文件：`include/calib/resampler.hpp`
+
+- **质量标记与模式**：
+  - `enum class ResampleQuality { RAW, INTERPOLATED, ZOH, INVALID_GAP };`
+  - `enum class ResampleMode { Linear, ZeroOrderHold, Slerp };`
+  - `struct ResampledSample<T> { int64_t timestamp_ns; T value; bool is_valid; ResampleQuality quality; uint64_t gap_ns; };`
+- **D01 + D05 线性插值**：`interpolate_linear(target_ts, t0, v0, t1, v1, max_gap_ns)`
+  - 支持 `double`、`std::array<double, N>` 与 `std::vector<double>`（维度不一致抛 `std::invalid_argument`）。
+  - `t1 - t0 > max_gap_ns`（无符号安全差值）或越界时返回 `is_valid = false, quality = INVALID_GAP`；`t0 == t1` 或命中端点返回 `RAW`。
+- **D02 零阶保持（ZOH）**：`zero_order_hold(target_ts, t0, v0, max_gap_ns)`
+  - 严格因果（`target_ts >= t0` 且 `target_ts - t0 <= max_gap_ns`），精确命中返回 `RAW`，其余返回 `ZOH`。
+- **D04 四元数 SLERP**：`slerp_quaternion(q0, q1, alpha)` / `interpolate_slerp(target_ts, t0, q0, t1, q1, max_gap_ns)`
+  - 自动单位化；`dot < 0` 时对 `q1` 取反保证最短球面路径；`dot > 1 - 1e-6` 时退化为 NLERP 避免除零。
+- **D03 统一批量重采样 `TimeSeriesResampler`**：
+  - 构造 `explicit TimeSeriesResampler(int64_t max_gap_ns)`（`< 0` 抛 `std::invalid_argument`）。
+  - `resample(source, target_timestamps, mode)`：要求 `source` 非降序（无序抛 `std::invalid_argument`），批量输出带 `ResampleQuality` 标签的重采样序列。
 
 ---
 
