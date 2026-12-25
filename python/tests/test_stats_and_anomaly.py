@@ -1,0 +1,207 @@
+"""Unit tests for E01-E11 statistics, anomaly detection (T09), and smoothing filters.
+
+Compatible with both `pytest` and `python3 -m unittest`.
+"""
+
+import math
+import os
+import random
+import sys
+import unittest
+
+# Allow running directly from repository root without editable install
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from python.qa_pipeline.stats_and_anomaly import (  # noqa: E402
+    check_numeric_validity,
+    check_physical_range,
+    compare_anomaly_detectors,
+    compute_basic_stats,
+    detect_anomalies_iqr,
+    detect_anomalies_mad,
+    detect_anomalies_zscore,
+    detect_rate_of_change,
+    ema_filter,
+    estimate_step_response_lag,
+    moving_average_filter,
+    percentile,
+)
+
+
+class TestBasicStatsAndValidity(unittest.TestCase):
+    def test_e08_numeric_validity(self):
+        data = [1.0, math.nan, 2.5, math.inf, -math.inf, 3.0]
+        report = check_numeric_validity(data)
+        self.assertEqual(report.total_count, 6)
+        self.assertEqual(report.valid_count, 3)
+        self.assertEqual(report.nan_indices, [1])
+        self.assertEqual(report.inf_indices, [3, 4])
+        self.assertEqual(report.invalid_indices, [1, 3, 4])
+        self.assertAlmostEqual(report.valid_ratio, 0.5)
+        self.assertFalse(report.is_all_valid)
+
+        empty_report = check_numeric_validity([])
+        self.assertTrue(empty_report.is_all_valid)
+        self.assertAlmostEqual(empty_report.valid_ratio, 1.0)
+
+    def test_e01_e02_e03_basic_stats_and_percentiles(self):
+        # 0..100 linear sequence (101 points) -> exact P50=50, P95=95, P99=99
+        seq = [float(i) for i in range(101)]
+        stats = compute_basic_stats(seq)
+        self.assertEqual(stats.count, 101)
+        self.assertAlmostEqual(stats.mean, 50.0)
+        self.assertAlmostEqual(stats.median, 50.0)
+        self.assertAlmostEqual(stats.p50, 50.0)
+        self.assertAlmostEqual(stats.p95, 95.0)
+        self.assertAlmostEqual(stats.p99, 99.0)
+        self.assertAlmostEqual(stats.min_val, 0.0)
+        self.assertAlmostEqual(stats.max_val, 100.0)
+        # Population variance of 0..100 is (101^2 - 1)/12 = 850.0
+        self.assertAlmostEqual(stats.variance, 850.0)
+        self.assertAlmostEqual(stats.std, math.sqrt(850.0))
+
+        # Sample variance (ddof=1) and ignoring NaN/Inf
+        noisy = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0, math.nan, math.inf]
+        s_pop = compute_basic_stats(noisy, ddof=0)
+        self.assertEqual(s_pop.count, 8)
+        self.assertAlmostEqual(s_pop.mean, 5.0)
+        self.assertAlmostEqual(s_pop.variance, 4.0)
+        self.assertAlmostEqual(s_pop.std, 2.0)
+
+        s_sample = compute_basic_stats(noisy, ddof=1)
+        self.assertAlmostEqual(s_sample.variance, 32.0 / 7.0)
+
+        with self.assertRaises(ValueError):
+            compute_basic_stats([math.nan, math.inf])
+        with self.assertRaises(ValueError):
+            percentile([1.0, 2.0], 105.0)
+
+    def test_e07_physical_range(self):
+        # Joint angle limits [-3.14, 3.14]
+        angles = [-3.5, -3.14, 0.0, 3.14, 3.2, math.nan]
+        rep_inc = check_physical_range(angles, min_limit=-3.14, max_limit=3.14, inclusive=True)
+        self.assertEqual(rep_inc.below_min_indices, [0])
+        self.assertEqual(rep_inc.above_max_indices, [4])
+        self.assertEqual(rep_inc.non_finite_indices, [5])
+        self.assertEqual(rep_inc.violation_indices, [0, 4, 5])
+        self.assertFalse(rep_inc.is_within_range)
+        self.assertAlmostEqual(rep_inc.violation_rate, 0.5)
+
+        rep_exc = check_physical_range([-3.14, 0.0, 3.14], min_limit=-3.14, max_limit=3.14, inclusive=False)
+        self.assertEqual(rep_exc.violation_indices, [0, 2])
+
+        with self.assertRaises(ValueError):
+            check_physical_range([0.0], min_limit=5.0, max_limit=1.0)
+
+    def test_e09_rate_of_change(self):
+        ts = [0.0, 0.01, 0.02, 0.03, 0.04]
+        vals = [0.0, 0.1, 0.2, 2.5, 2.6]  # index 3 jumps by +2.3 in 0.01s => rate = 230/s
+        rep = detect_rate_of_change(vals, timestamps_s=ts, max_abs_diff=1.0, max_abs_rate=50.0)
+        self.assertEqual(len(rep.first_diffs), 4)
+        self.assertAlmostEqual(rep.first_diffs[2], 2.3)
+        self.assertAlmostEqual(rep.rates[2], 230.0)
+        self.assertEqual(rep.jump_indices, [3])
+
+        with self.assertRaises(ValueError):
+            detect_rate_of_change([1.0, 2.0], timestamps_s=[0.0])
+
+
+class TestAnomalyDetectionAndFiltering(unittest.TestCase):
+    def test_t09_masking_effect_on_spikes(self):
+        """Extreme spike masking: Z-score can miss secondary spikes while MAD/IQR remain robust."""
+        rng = random.Random(2026)
+        n = 100
+        signal = [rng.gauss(0.0, 0.1) for _ in range(n)]
+        # Inject one moderate spike (+1.5) and one extreme outlier (+80.0)
+        signal[20] = 1.5
+        signal[60] = 80.0
+        gt = [20, 60]
+
+        evals = compare_anomaly_detectors(signal, gt, zscore_threshold=3.0, iqr_k=1.5, mad_threshold=3.5)
+        # Z-score std is inflated by +80.0 (~8.0), so +1.5 has Z < 0.3 and is missed (FNR = 0.5)!
+        self.assertEqual(evals["zscore"].tp, 1)
+        self.assertEqual(evals["zscore"].fn, 1)
+        self.assertAlmostEqual(evals["zscore"].false_negative_rate, 0.5)
+
+        # MAD and IQR resist masking and detect both spikes
+        self.assertEqual(evals["mad"].detection_rate, 1.0)
+        self.assertEqual(evals["iqr"].detection_rate, 1.0)
+        self.assertLess(evals["mad"].false_positive_rate, 0.05)
+
+    def test_t09_spikes_plus_collision_step_comparison(self):
+        """T09 core experiment: signal with single-point spikes + real collision step change."""
+        rng = random.Random(42)
+        n = 200
+        # Normal baseline ~ 0.0 with small noise (±0.05)
+        signal = [rng.uniform(-0.05, 0.05) for _ in range(n)]
+        # Real physical collision step change during [120, 149]: sustained force +2.0
+        for i in range(120, 150):
+            signal[i] += 2.0
+        # True single-point sensor glitches (spikes) at indices 30, 75, 175
+        spike_indices = [30, 75, 175]
+        signal[30] += 8.0
+        signal[75] -= 7.5
+        signal[175] += 9.0
+
+        evals = compare_anomaly_detectors(signal, spike_indices, zscore_threshold=3.0, iqr_k=1.5, mad_threshold=3.5)
+
+        # All 3 methods catch the large single-point spikes
+        for name, ev in evals.items():
+            self.assertEqual(ev.detection_rate, 1.0, f"{name} should detect all 3 large spikes")
+            self.assertEqual(ev.false_negative_rate, 0.0, f"{name} should have 0 FNR on large spikes")
+
+        # Crucial quantitative insight: on a 15% sustained step change (+2.0),
+        # global Z-score has lower FPR on the step (inflated std), while global IQR/MAD
+        # flag the entire 30-sample step plateau as false positives if spikes are the only GT!
+        self.assertLess(evals["zscore"].false_positive_rate, evals["mad"].false_positive_rate)
+        self.assertGreater(evals["iqr"].fp, 0)
+        self.assertGreater(evals["mad"].fp, 0)
+
+        # Edge case: constant signal (zero variance / zero MAD / zero IQR) never divides by zero
+        const_sig = [5.0] * 10
+        self.assertEqual(detect_anomalies_zscore(const_sig).anomaly_indices, [])
+        self.assertEqual(detect_anomalies_iqr(const_sig).anomaly_indices, [])
+        self.assertEqual(detect_anomalies_mad(const_sig).anomaly_indices, [])
+
+    def test_e10_e11_smoothing_and_phase_lag(self):
+        # Step signal: 0.0 for [0..19], 10.0 for [20..59]
+        step_sig = [0.0] * 20 + [10.0] * 40
+
+        ma_fast = moving_average_filter(step_sig, window_size=5)
+        ma_slow = moving_average_filter(step_sig, window_size=15)
+        lag_ma_fast = estimate_step_response_lag(ma_fast, step_index=20, low_level=0.0, high_level=10.0)
+        lag_ma_slow = estimate_step_response_lag(ma_slow, step_index=20, low_level=0.0, high_level=10.0)
+        self.assertIsNotNone(lag_ma_fast)
+        self.assertIsNotNone(lag_ma_slow)
+        self.assertLess(lag_ma_fast, lag_ma_slow)  # larger window -> larger phase lag
+
+        ema_fast = ema_filter(step_sig, alpha=0.5)
+        ema_slow = ema_filter(step_sig, alpha=0.1)
+        lag_ema_fast = estimate_step_response_lag(ema_fast, step_index=20, low_level=0.0, high_level=10.0)
+        lag_ema_slow = estimate_step_response_lag(ema_slow, step_index=20, low_level=0.0, high_level=10.0)
+        self.assertIsNotNone(lag_ema_fast)
+        self.assertIsNotNone(lag_ema_slow)
+        self.assertLess(lag_ema_fast, lag_ema_slow)  # smaller alpha -> larger phase lag
+
+        # Verify noise variance reduction on noisy signal
+        rng = random.Random(7)
+        noisy = [rng.gauss(0.0, 1.0) for _ in range(200)]
+        raw_std = compute_basic_stats(noisy).std
+        ma_std = compute_basic_stats(moving_average_filter(noisy, 9)).std
+        ema_std = compute_basic_stats(ema_filter(noisy, 0.2)).std
+        self.assertLess(ma_std, raw_std)
+        self.assertLess(ema_std, raw_std)
+
+        # Invalid parameters
+        with self.assertRaises(ValueError):
+            moving_average_filter(step_sig, window_size=0)
+        with self.assertRaises(ValueError):
+            ema_filter(step_sig, alpha=0.0)
+        with self.assertRaises(ValueError):
+            ema_filter(step_sig, alpha=1.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

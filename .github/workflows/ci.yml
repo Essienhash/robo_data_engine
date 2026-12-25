@@ -30,3 +30,6 @@ jobs:
 
       - name: Run Demo
         run: ./build-ci/main
+
+      - name: Run Python QA Pipeline Tests
+        run: python3 -m unittest discover -s python/tests -v

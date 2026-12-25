@@ -20,11 +20,16 @@
 - **C02/C03 `LinearClockCalibrator`**（`clock_calibration.hpp`）：基于锚点平移 + 均值中心化的最小二乘线性时钟漂移拟合（输出 `slope`、`drift_ppm`、`rmse_ms`、`max_abs_error_ms`）与高精度时间戳映射 `transform()`。
 - **D01–D05 `TimeSeriesResampler`**（`resampler.hpp`）：线性插值（标量/定长/动态关节数组）、因果零阶保持（ZOH）、四元数最短路径 SLERP（含 NLERP 退化）、最大插值间隔约束（D05）及统一批量重采样（输出 `RAW` / `INTERPOLATED` / `ZOH` / `INVALID_GAP` 质量标签）。
 
+### 4. Python 离线数据质检与异常检测（`python/qa_pipeline/`）
+- **E01–E03 / E07–E09**（`stats_and_anomaly.py`）：纯 Python 标准库零依赖实现，涵盖均值/方差/标准差、P50/P95/P99 百分位数、中位数、物理范围阈值检测、NaN/Inf 有效性检查、一阶差分与变化率跳跃检测。
+- **E04–E06 / E10–E11 & T09 对比评估**（`stats_and_anomaly.py`）：Z-score、IQR、MAD 三种异常检测与量化对比（召回率、误报率、漏报率、F1），以及滑动均值滤波、EMA 滤波与阶跃相位延迟估算。
+
 ## 快速构建与测试
 
-### 一键运行全量 CTest（9 个测试套件）并生成测试报告
+### 一键运行全量 C++ CTest（9 个测试套件）与 Python 单元测试
 ```bash
 ./scripts/run_tests.sh
+python3 -m unittest discover -s python/tests -v   # 若已安装 pytest 也可直接运行 pytest python/tests
 ```
 
 ### 手动 CMake 构建与运行

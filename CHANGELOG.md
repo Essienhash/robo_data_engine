@@ -4,6 +4,22 @@
 
 ---
 
+## [v0.4.0] - 2026-12-25
+
+### Python 离线质检与异常检测流水线（E01–E11）
+- **基础统计、有效性检查与异常滤波** — `python/qa_pipeline/stats_and_anomaly.py`, `python/qa_pipeline/__init__.py`
+  - 纯 Python 标准库实现（零第三方依赖），覆盖：
+    - **E01–E03**：`compute_basic_stats` / `percentile`（均值、总体/样本方差、标准差、中位数与 P50/P95/P99）。
+    - **E07–E09**：`check_physical_range`（物理量程/关节限位）、`check_numeric_validity`（NaN/Inf 定位）、`detect_rate_of_change`（一阶差分与变化率突变检测）。
+    - **E04–E06 & T09**：`detect_anomalies_zscore`、`detect_anomalies_iqr`、`detect_anomalies_mad` 及量化对比工具 `compare_anomaly_detectors`（输出 TP/FP/FN/TN、检出率、误报率、漏报率与 F1）。
+    - **E10–E11**：`moving_average_filter`、`ema_filter` 与阶跃相位延迟估算 `estimate_step_response_lag`。
+- **单元测试与 CI 接入** — `python/tests/test_stats_and_anomaly.py`, `.github/workflows/ci.yml`, `README.md`
+  - 新增兼容 `pytest` 与 `unittest` 的 7 组单元测试，覆盖 T09 极端尖峰遮蔽（masking effect）与“单点毛刺 + 真实碰撞阶跃”三法量化对比，以及 E10/E11 平滑降噪与相位延迟验证。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：7/7 测试通过（`0.001s`）。
+- C++ CTest 9/9 套件保持全部通过。
+
 ## [v0.3.3] - 2026-12-25
 
 ### D01–D05 端点优先级、防溢出插值与非有限值拦截修复
