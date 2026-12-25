@@ -20,6 +20,8 @@ from .episode_builder import (
     extract_valid_segments,
     flags_to_valid_mask,
     generate_frame_quality_flags,
+    parse_frame_quality_flag,
+    parse_frame_quality_flags,
 )
 from .stats_and_anomaly import (
     AnomalyDetectionResult,
@@ -83,5 +85,7 @@ __all__ = [
     "flags_to_valid_mask",
     "generate_frame_quality_flags",
     "moving_average_filter",
+    "parse_frame_quality_flag",
+    "parse_frame_quality_flags",
     "percentile",
 ]

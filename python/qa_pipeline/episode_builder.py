@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping as MappingABC, Sequence as SequenceABC
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, IntFlag
 from typing import Dict, List, Mapping, Optional, Sequence
 
@@ -27,7 +27,13 @@ from typing import Dict, List, Mapping, Optional, Sequence
 # F05: 逐帧数据质量标签（IntFlag 位掩码）
 # ==========================================
 class FrameQualityFlag(IntFlag):
-    """Per-frame composable quality bitmask aligned with C++ ResampleQuality."""
+    """Per-frame composable quality bitmask aligned with C++ ResampleQuality.
+
+    Note: Python 3.11+ normalizes negative integers passed directly to IntFlag
+    (e.g., FrameQualityFlag(-255) becomes FrameQualityFlag.RAW). Always use
+    parse_frame_quality_flag() / parse_frame_quality_flags() when deserializing
+    external integer bitmasks.
+    """
 
     NONE = 0
     RAW = 1 << 0
@@ -140,6 +146,7 @@ class MultimodalCompletenessReport:
     joint_completeness_rate: float
     passed_gate: bool
     failed_modalities: List[str]
+    missing_required_modalities: List[str] = field(default_factory=list)
 
 
 # ==========================================
@@ -316,36 +323,83 @@ def _validate_quality_flag(flag: object, name: str) -> FrameQualityFlag:
         raise ValueError(f"{name} must be a FrameQualityFlag")
     raw = int(flag)
     if raw < 0 or (raw & ~_KNOWN_QUALITY_BITS) != 0:
-        raise ValueError(f"{name} contains unknown quality bits: {raw}")
+        raise ValueError(
+            f"{name} contains unknown quality bits outside 0..{_KNOWN_QUALITY_BITS}"
+        )
     return flag
+
+
+def _parse_raw_quality_flag(raw_value: object, name: str) -> FrameQualityFlag:
+    if type(raw_value) is not int:
+        raise ValueError(f"{name} must be a built-in int")
+    if raw_value < 0:
+        raise ValueError(f"{name} must be a non-negative integer bitmask")
+    if (raw_value & ~_KNOWN_QUALITY_BITS) != 0:
+        raise ValueError(
+            f"{name} contains unknown quality bits outside 0..{_KNOWN_QUALITY_BITS} "
+            f"(bit_length={raw_value.bit_length()})"
+        )
+    return FrameQualityFlag(raw_value)
+
+
+def parse_frame_quality_flag(raw_value: int) -> FrameQualityFlag:
+    """Safely deserialize an external raw integer bitmask into FrameQualityFlag.
+
+    Validates that raw_value is a built-in non-negative int containing only defined
+    quality bits BEFORE constructing FrameQualityFlag (preventing Python IntFlag's
+    negative-integer normalization such as FrameQualityFlag(-255) -> RAW).
+    Only validates bitmask legality; source-bit uniqueness is enforced separately
+    by flags_to_valid_mask(..., require_unique_source=True).
+    """
+    return _parse_raw_quality_flag(raw_value, "raw_value")
+
+
+def parse_frame_quality_flags(raw_values: Sequence[int]) -> List[FrameQualityFlag]:
+    """Safely deserialize a sequence of external raw integer bitmasks."""
+    seq = _require_sequence(raw_values, "raw_values")
+    return [_parse_raw_quality_flag(raw, f"raw_values[{i}]") for i, raw in enumerate(seq)]
 
 
 def flags_to_valid_mask(
     flags: Sequence[FrameQualityFlag],
     reject_mask: FrameQualityFlag = FATAL_QUALITY_MASK,
     require_source: bool = False,
+    require_unique_source: bool = False,
 ) -> List[bool]:
     """Project FrameQualityFlag sequence to a boolean valid mask.
 
     A frame is valid iff:
     - (flag & reject_mask) == FrameQualityFlag.NONE, AND
-    - when require_source=True, (flag & SOURCE_QUALITY_MASK) != FrameQualityFlag.NONE
-      (rejects unannotated FrameQualityFlag.NONE frames for strict provenance gating).
-    Rejects non-FrameQualityFlag values and any unknown/undefined quality bits.
+    - source-bit check passes:
+      - if require_unique_source=True: exactly 1 bit in SOURCE_QUALITY_MASK is set
+        (0 or >= 2 source bits return False; supersedes require_source when both True),
+      - elif require_source=True: at least 1 bit in SOURCE_QUALITY_MASK is set
+        (rejects unannotated FrameQualityFlag.NONE while keeping multi-modal merged
+        source bits compatible),
+      - else: no source-bit requirement.
+
+    Always validates reject_mask and every flag for unknown quality bits first.
+    External integer bitmasks should be parsed via parse_frame_quality_flag(s) first.
     """
     validated_reject = _validate_quality_flag(reject_mask, "reject_mask")
     if not isinstance(require_source, bool):
         raise ValueError("require_source must be a bool")
+    if not isinstance(require_unique_source, bool):
+        raise ValueError("require_unique_source must be a bool")
     flag_seq = _require_sequence(flags, "flags")
     mask: List[bool] = []
     for i, flag in enumerate(flag_seq):
         validated_flag = _validate_quality_flag(flag, f"flags[{i}]")
         no_defect = (validated_flag & validated_reject) == FrameQualityFlag.NONE
-        has_source = (
-            not require_source
-            or (validated_flag & SOURCE_QUALITY_MASK) != FrameQualityFlag.NONE
-        )
-        mask.append(no_defect and has_source)
+        source_bits = int(validated_flag & SOURCE_QUALITY_MASK)
+        if require_unique_source:
+            # Portable O(1) check for popcount(source_bits) == 1 across all Python 3.x
+            has_valid_source = source_bits != 0 and (source_bits & (source_bits - 1)) == 0
+        elif require_source:
+            has_valid_source = source_bits != 0
+        else:
+            has_valid_source = True
+        mask.append(no_defect and has_valid_source)
     return mask
 
 
@@ -573,12 +627,14 @@ def compute_multimodal_completeness(
     modality_masks: Mapping[str, Sequence[bool]],
     min_modality_completeness: Optional[float] = None,
     min_joint_completeness: Optional[float] = None,
+    required_modalities: Optional[Sequence[str]] = None,
 ) -> MultimodalCompletenessReport:
     """Compute per-modality and joint-aligned completeness across sensor streams.
 
     Training admission gate (passed_gate) requires:
     - total_frames > 0 AND joint_valid_frames > 0 (at least one jointly aligned valid frame),
-    - all modalities meet min_modality_completeness (if specified), AND
+    - all required_modalities (if specified) are present by exact string match,
+    - all present modalities meet min_modality_completeness (if specified), AND
     - joint_completeness_rate meets min_joint_completeness (if specified).
     """
     if not isinstance(modality_masks, MappingABC) or not modality_masks:
@@ -595,6 +651,19 @@ def compute_multimodal_completeness(
         min_joint_thr = _validate_rate_threshold(
             min_joint_completeness, "min_joint_completeness"
         )
+
+    dedup_required: List[str] = []
+    if required_modalities is not None:
+        req_seq = _require_sequence(required_modalities, "required_modalities")
+        seen_required = set()
+        for i, req_name in enumerate(req_seq):
+            if not isinstance(req_name, str) or not req_name.strip():
+                raise ValueError(
+                    f"required_modalities[{i}] must be a non-empty, non-whitespace string"
+                )
+            if req_name not in seen_required:
+                seen_required.add(req_name)
+                dedup_required.append(req_name)
 
     validated_masks: Dict[str, List[bool]] = {}
     expected_len: Optional[int] = None
@@ -628,6 +697,9 @@ def compute_multimodal_completeness(
         if min_mod_thr is not None and rate < min_mod_thr:
             failed_modalities.append(name)
 
+    missing_required_modalities = [m for m in dedup_required if m not in validated_masks]
+    failed_modalities.extend(missing_required_modalities)
+
     mask_list = list(validated_masks.values())
     joint_valid_mask = [all(m[i] for m in mask_list) for i in range(total_frames)]
     joint_valid_frames = sum(1 for v in joint_valid_mask if v)
@@ -637,6 +709,7 @@ def compute_multimodal_completeness(
     passed_gate = (
         total_frames > 0
         and joint_valid_frames > 0
+        and len(missing_required_modalities) == 0
         and len(failed_modalities) == 0
         and (min_joint_thr is None or joint_rate >= min_joint_thr)
     )
@@ -650,6 +723,7 @@ def compute_multimodal_completeness(
         joint_completeness_rate=joint_rate,
         passed_gate=passed_gate,
         failed_modalities=failed_modalities,
+        missing_required_modalities=missing_required_modalities,
     )
 
 

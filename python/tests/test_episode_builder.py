@@ -38,6 +38,8 @@ from python.qa_pipeline import (  # noqa: E402
     extract_valid_segments,
     flags_to_valid_mask,
     generate_frame_quality_flags,
+    parse_frame_quality_flag,
+    parse_frame_quality_flags,
 )
 
 
@@ -687,6 +689,184 @@ class TestEpisodeBuilder(unittest.TestCase):
         rep = compute_multimodal_completeness({"camera": cam_list})
         cam_list[0] = False
         self.assertEqual(rep.joint_valid_mask, [True, True])
+
+    # ==========================================
+    # v0.5.4: F05 来源唯一性 / 原始整数解析 / F04 必需模态校验
+    # ==========================================
+    def test_v054_f05_require_unique_source(self):
+        flags = [
+            FrameQualityFlag.NONE,                                                      # 0 个来源位
+            FrameQualityFlag.RAW,                                                       # 1 个来源位
+            FrameQualityFlag.INTERPOLATED,                                              # 1 个来源位
+            FrameQualityFlag.ZOH,                                                       # 1 个来源位
+            FrameQualityFlag.RAW | FrameQualityFlag.ZOH,                                # 2 个来源位
+            FrameQualityFlag.RAW | FrameQualityFlag.INTERPOLATED | FrameQualityFlag.ZOH,# 3 个来源位
+            FrameQualityFlag.RAW | FrameQualityFlag.OUTLIER,                            # 1 个来源位 + 异常
+        ]
+
+        # 两个参数均为 False：仅按拒绝掩码过滤
+        self.assertEqual(
+            flags_to_valid_mask(flags, STRICT_REJECT_MASK),
+            [True, True, True, True, True, True, False],
+        )
+        # require_source=True, require_unique_source=False：0 拒，1 和 >=2 继续检查拒绝掩码
+        self.assertEqual(
+            flags_to_valid_mask(flags, STRICT_REJECT_MASK, require_source=True),
+            [False, True, True, True, True, True, False],
+        )
+        # require_unique_source=True：0 和 >=2 均拒，1 继续检查拒绝掩码
+        self.assertEqual(
+            flags_to_valid_mask(flags, STRICT_REJECT_MASK, require_unique_source=True),
+            [False, True, True, True, False, False, False],
+        )
+        # 唯一来源 + OUTLIER 在 FATAL_QUALITY_MASK 下通过，在 STRICT_REJECT_MASK 下拒绝
+        self.assertEqual(
+            flags_to_valid_mask(
+                [FrameQualityFlag.RAW | FrameQualityFlag.OUTLIER],
+                FATAL_QUALITY_MASK,
+                require_unique_source=True,
+            ),
+            [True],
+        )
+        # 两者均为 True：按来源位恰好为 1 判断
+        self.assertEqual(
+            flags_to_valid_mask(
+                flags,
+                STRICT_REJECT_MASK,
+                require_source=True,
+                require_unique_source=True,
+            ),
+            [False, True, True, True, False, False, False],
+        )
+        # require_unique_source 非 bool -> ValueError
+        with self.assertRaises(ValueError):
+            flags_to_valid_mask(flags, require_unique_source=1)  # type: ignore[arg-type]
+        # 多来源且含未知质量位：先校验未知位，必须抛 ValueError
+        with self.assertRaises(ValueError):
+            flags_to_valid_mask(
+                [FrameQualityFlag.RAW | FrameQualityFlag.ZOH | FrameQualityFlag(256)],
+                STRICT_REJECT_MASK,
+                require_unique_source=True,
+            )
+        # 255 可由 parse_frame_quality_flag 解析，但在 require_unique_source=True 下判 False
+        all_bits = parse_frame_quality_flag(255)
+        self.assertEqual(
+            flags_to_valid_mask(
+                [all_bits], reject_mask=FrameQualityFlag.NONE, require_unique_source=True
+            ),
+            [False],
+        )
+
+    def test_v054_f05_parse_raw_quality_flags(self):
+        # 单点与批量合法解析（0, 1, 255）
+        self.assertEqual(parse_frame_quality_flag(0), FrameQualityFlag.NONE)
+        self.assertEqual(parse_frame_quality_flag(1), FrameQualityFlag.RAW)
+        self.assertEqual(parse_frame_quality_flag(255), ALL_KNOWN_QUALITY_MASK)
+        self.assertEqual(
+            parse_frame_quality_flags([0, 1, 255]),
+            [FrameQualityFlag.NONE, FrameQualityFlag.RAW, ALL_KNOWN_QUALITY_MASK],
+        )
+
+        # 自定义 int 子类、bool、Enum、负数（-255/-1）、未知位（256/511）及超大整数（10**10000）均抛 ValueError
+        class CustomInt(int):
+            pass
+
+        invalid_raws = [
+            -255,
+            -1,
+            256,
+            511,
+            10**10000,
+            -(10**10000),
+            True,
+            False,
+            FrameQualityFlag.RAW,
+            1.0,
+            "1",
+            CustomInt(1),
+        ]
+        for bad in invalid_raws:
+            with self.assertRaises(ValueError) as ctx:
+                parse_frame_quality_flag(bad)  # type: ignore[arg-type]
+            # 确认异常消息不含 int_max_str_digits 内部转换失败
+            self.assertNotIn("Exceeds the limit", str(ctx.exception))
+
+        # 批量输入中间元素非法：抛 ValueError 且错误信息包含元素下标
+        with self.assertRaises(ValueError) as ctx_mid:
+            parse_frame_quality_flags([0, 1, -255, 2])
+        self.assertIn("[2]", str(ctx_mid.exception))
+
+        with self.assertRaises(ValueError) as ctx_huge:
+            parse_frame_quality_flags([0, 10**10000])
+        self.assertIn("[1]", str(ctx_huge.exception))
+        self.assertNotIn("Exceeds the limit", str(ctx_huge.exception))
+
+        # 非有序序列批量输入抛 ValueError
+        for bad_seq in ("", b"\x01", {1}, {1: "a"}):
+            with self.assertRaises(ValueError):
+                parse_frame_quality_flags(bad_seq)  # type: ignore[arg-type]
+
+    def test_v054_f04_required_modalities(self):
+        # 1. 仅传入 camera 但要求 camera + imu -> 缺失 imu，拒入
+        rep_missing = compute_multimodal_completeness(
+            {"camera": [True, True]},
+            required_modalities=["camera", "imu"],
+        )
+        self.assertFalse(rep_missing.passed_gate)
+        self.assertEqual(rep_missing.missing_required_modalities, ["imu"])
+        self.assertEqual(rep_missing.failed_modalities, ["imu"])
+
+        # 2. 必需模态重复且缺失 -> 保序去重
+        rep_dup = compute_multimodal_completeness(
+            {"camera": [True, True]},
+            required_modalities=["imu", "pose", "imu", "camera", "pose"],
+        )
+        self.assertFalse(rep_dup.passed_gate)
+        self.assertEqual(rep_dup.missing_required_modalities, ["imu", "pose"])
+        self.assertEqual(rep_dup.failed_modalities, ["imu", "pose"])
+
+        # 3. 已有模态完整率不达标，同时另一必需模态缺失 -> 先已有不达标，再追加缺失必需模态
+        rep_both = compute_multimodal_completeness(
+            {"camera": [True, False], "joint_state": [True, True]},
+            min_modality_completeness=0.8,
+            required_modalities=["camera", "imu", "action"],
+        )
+        self.assertFalse(rep_both.passed_gate)
+        self.assertEqual(rep_both.missing_required_modalities, ["imu", "action"])
+        self.assertEqual(rep_both.failed_modalities, ["camera", "imu", "action"])
+
+        # 4. 精确字符串匹配：不静默 strip，避免空格名称冲突
+        rep_exact = compute_multimodal_completeness(
+            {"camera": [True, True]},
+            required_modalities=[" camera "],
+        )
+        self.assertFalse(rep_exact.passed_gate)
+        self.assertEqual(rep_exact.missing_required_modalities, [" camera "])
+
+        # 5. required_modalities=[] 与 None 行为一致；必需模态齐全时通过
+        rep_none = compute_multimodal_completeness({"camera": [True, True]}, required_modalities=None)
+        rep_empty_req = compute_multimodal_completeness({"camera": [True, True]}, required_modalities=[])
+        rep_ok = compute_multimodal_completeness(
+            {"camera": [True, True], "imu": [True, True]},
+            required_modalities=["camera", "imu"],
+        )
+        self.assertEqual(rep_none, rep_empty_req)
+        self.assertTrue(rep_none.passed_gate)
+        self.assertTrue(rep_ok.passed_gate)
+        self.assertEqual(rep_ok.missing_required_modalities, [])
+
+        # 6. 旧式位置参数构造 MultimodalCompletenessReport：新字段默认为独立空列表
+        legacy_a = MultimodalCompletenessReport(1, {}, [True], 1, 0, 1.0, True, [])
+        legacy_b = MultimodalCompletenessReport(1, {}, [True], 1, 0, 1.0, True, [])
+        self.assertEqual(legacy_a.missing_required_modalities, [])
+        self.assertIsNot(legacy_a.missing_required_modalities, legacy_b.missing_required_modalities)
+
+        # 7. 非法 required_modalities 抛 ValueError
+        for bad_req in ("camera", [""], ["   "], [123], {"imu"}):
+            with self.assertRaises(ValueError):
+                compute_multimodal_completeness(
+                    {"camera": [True]}, required_modalities=bad_req  # type: ignore[arg-type]
+                )
 
 
 if __name__ == "__main__":

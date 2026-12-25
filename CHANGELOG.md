@@ -4,6 +4,24 @@
 
 ---
 
+## [v0.5.4] - 2026-12-25
+
+### F05 来源唯一性、原始整数解析与 F04 必需模态准入校验
+- **F05 来源唯一性过滤（`require_unique_source`）** — `python/qa_pipeline/episode_builder.py`
+  - `flags_to_valid_mask` 末尾新增可选参数 `require_unique_source: bool = False`，采用过滤返回 `False` 语义：来源位恰好为 1 才继续检查拒绝掩码，0 或 ≥2 个来源位均判 `False`（使用跨 Python 3.x 可移植的 `source_bits != 0 and (source_bits & (source_bits - 1)) == 0`，不依赖 `bit_count()`）；始终优先校验未知质量位，避免隐藏非法位掩码。
+- **F05 外部原始整数安全解析** — `python/qa_pipeline/episode_builder.py`、`python/qa_pipeline/__init__.py`
+  - 新增并导出 `parse_frame_quality_flag` 与 `parse_frame_quality_flags`，在构造 `FrameQualityFlag` 前校验输入为内置 `int`（`type(raw) is int`）、非负且仅包含已定义位（拦截 `-255`、`-1`、`256`、`10**10000` 及 `int` 子类）；异常消息仅报告 `bit_length` 而不直接格式化超大整数，批量解析异常包含元素下标。
+- **F04 必需模态校验（`required_modalities`）** — `python/qa_pipeline/episode_builder.py`
+  - `MultimodalCompletenessReport` 末尾新增默认字段 `missing_required_modalities: List[str] = field(default_factory=list)`，兼容旧式位置参数构造；
+  - `compute_multimodal_completeness` 新增可选参数 `required_modalities: Optional[Sequence[str]] = None`，按原字符串精确匹配并保序去重，`failed_modalities` 先保留完整率不达标的已有模态、再追加缺失的必需模态，缺失时 `passed_gate = False`。
+- **单元测试** — `python/tests/test_episode_builder.py`
+  - 新增 3 个独立测试方法：`test_v054_f05_require_unique_source`、`test_v054_f05_parse_raw_quality_flags`、`test_v054_f04_required_modalities`，完整覆盖真值表、未知位优先报错、超大整数 `10**10000`、批量下标提示、缺失与不达标组合及旧式报告构造兼容性。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**31/31 测试全部通过**（`0.020s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.37s`）。
+- 执行 `git diff --check`：通过。
+
 ## [v0.5.3] - 2026-12-25
 
 ### F01 / F02 / F04 / F05 对抗式边界测试与输入契约加固
