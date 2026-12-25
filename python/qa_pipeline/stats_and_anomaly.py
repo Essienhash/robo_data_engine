@@ -10,6 +10,7 @@ import math
 import statistics
 from collections import deque
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Dict, List, Optional, Sequence, Set
 
 
@@ -88,6 +89,31 @@ def _require_int(value: object, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{name} must be an integer")
     return value
+
+
+_MAD_CONSISTENCY = 0.6744897501960817
+_MAD_CONSISTENCY_EXACT = Fraction.from_float(_MAD_CONSISTENCY)
+
+
+def _float_to_units(x: float) -> int:
+    """Convert any finite binary64 float to an exact integer u such that x == u * 2**-1074."""
+    numerator, denominator = x.as_integer_ratio()
+    return numerator << (1074 - (denominator.bit_length() - 1))
+
+
+def _int_ratio_to_float(num: int, den: int) -> float:
+    """Correctly rounded int/int -> float, saturating overflow to +/-inf."""
+    try:
+        return num / den
+    except OverflowError:
+        return math.inf if (num >= 0) == (den >= 0) else -math.inf
+
+
+def _fraction_to_float(x: Fraction) -> float:
+    try:
+        return float(x)
+    except OverflowError:
+        return math.inf if x > 0 else -math.inf
 
 
 def _abs_diff_frexp(a: float, b: float) -> tuple[float, int]:
@@ -409,10 +435,22 @@ def detect_anomalies_iqr(
     if not finite:
         return AnomalyDetectionResult("iqr", [], [math.nan] * len(values), k)
 
-    sorted_finite = sorted(finite)
-    q1 = percentile(sorted_finite, 25.0)
-    q3 = percentile(sorted_finite, 75.0)
-    m_iqr, e_iqr = _abs_diff_frexp(q3, q1)
+    sorted_units = sorted(_float_to_units(x) for x in finite)
+    n = len(sorted_units)
+
+    # Exact quartiles scaled by 4: q_num4 == 4 * Q * 2**1074
+    lo1, rem1 = divmod(n - 1, 4)
+    hi1 = min(lo1 + 1, n - 1)
+    q1_num4 = (4 - rem1) * sorted_units[lo1] + rem1 * sorted_units[hi1]
+
+    lo3, rem3 = divmod(3 * (n - 1), 4)
+    hi3 = min(lo3 + 1, n - 1)
+    q3_num4 = (4 - rem3) * sorted_units[lo3] + rem3 * sorted_units[hi3]
+
+    iqr_num4 = q3_num4 - q1_num4
+    k_exact = Fraction.from_float(k)
+    k_num = k_exact.numerator
+    k_den = k_exact.denominator
 
     scores: List[float] = []
     anomalies: List[int] = []
@@ -422,30 +460,27 @@ def detect_anomalies_iqr(
             scores.append(math.nan)
             continue
 
-        if fv < q1:
-            if m_iqr == 0.0:
+        u4 = _float_to_units(fv) << 2
+        if u4 < q1_num4:
+            diff_num4 = q1_num4 - u4
+            if iqr_num4 == 0:
                 anomalies.append(i)
                 scores.append(math.inf)
+            elif diff_num4 * k_den > k_num * iqr_num4:
+                anomalies.append(i)
+                scores.append(_int_ratio_to_float(diff_num4, iqr_num4))
             else:
-                m_num, e_num = _abs_diff_frexp(q1, fv)
-                ratio = _safe_ldexp(m_num / m_iqr, e_num - e_iqr)
-                if ratio > k:
-                    anomalies.append(i)
-                    scores.append(ratio)
-                else:
-                    scores.append(0.0)
-        elif fv > q3:
-            if m_iqr == 0.0:
+                scores.append(0.0)
+        elif u4 > q3_num4:
+            diff_num4 = u4 - q3_num4
+            if iqr_num4 == 0:
                 anomalies.append(i)
                 scores.append(math.inf)
+            elif diff_num4 * k_den > k_num * iqr_num4:
+                anomalies.append(i)
+                scores.append(_int_ratio_to_float(diff_num4, iqr_num4))
             else:
-                m_num, e_num = _abs_diff_frexp(fv, q3)
-                ratio = _safe_ldexp(m_num / m_iqr, e_num - e_iqr)
-                if ratio > k:
-                    anomalies.append(i)
-                    scores.append(ratio)
-                else:
-                    scores.append(0.0)
+                scores.append(0.0)
         else:
             scores.append(0.0)
 
@@ -463,24 +498,43 @@ def detect_anomalies_mad(
     if not finite:
         return AnomalyDetectionResult("mad", [], [math.nan] * len(values), threshold)
 
-    sorted_finite = sorted(finite)
-    med = percentile(sorted_finite, 50.0)
-    raw_devs = [abs(x - med) for x in sorted_finite]
+    sorted_units = sorted(_float_to_units(x) for x in finite)
+    n = len(sorted_units)
 
-    # Normal-distribution consistency constant: Phi^-1(0.75) ≈ 0.67448975
-    k_consistency = 0.6744897501960817
+    # Exact median scaled by 2: med2 == 2 * median * 2**1074
+    lo, rem = divmod(n - 1, 2)
+    med2 = sorted_units[lo] + sorted_units[lo + rem]
 
-    if all(math.isfinite(d) for d in raw_devs):
-        mad = percentile(sorted(raw_devs), 50.0)
-        m_mad, e_mad = math.frexp(mad)
-    else:
-        # Overflow in x - med only happens when |med| >= 2**970, so halving via ldexp is exact.
-        half_med = math.ldexp(med, -1)
-        half_devs = sorted(abs(math.ldexp(x, -1) - half_med) for x in sorted_finite)
-        mad_half = percentile(half_devs, 50.0)
-        m_mad, e_mad = math.frexp(mad_half)
-        if m_mad > 0.0:
-            e_mad += 1
+    # O(N) outward two-pointer merge around median split to compute 4 * MAD * 2**1074 without re-sorting
+    mad_lo, mad_rem = divmod(n - 1, 2)
+    target_hi = mad_lo + mad_rem
+    left = lo
+    right = lo + 1
+    mad_a = 0
+    mad_b = 0
+    for step in range(target_hi + 1):
+        if left >= 0 and (right >= n or (med2 - 2 * sorted_units[left]) <= (2 * sorted_units[right] - med2)):
+            val = med2 - 2 * sorted_units[left]
+            left -= 1
+        else:
+            val = 2 * sorted_units[right] - med2
+            right += 1
+        if step == mad_lo:
+            mad_a = val
+        if step == target_hi:
+            mad_b = val
+    mad4 = mad_a + mad_b
+
+    t_exact = Fraction.from_float(threshold)
+    c_num = _MAD_CONSISTENCY_EXACT.numerator
+    c_den = _MAD_CONSISTENCY_EXACT.denominator
+    t_num = t_exact.numerator
+    t_den = t_exact.denominator
+
+    # Compare: (c_num / c_den) * (2 * dev2) / mad4 > t_num / t_den
+    lhs_scale = 2 * c_num * t_den
+    rhs_bound = t_num * c_den * mad4
+    score_den = c_den * mad4
 
     scores: List[float] = []
     anomalies: List[int] = []
@@ -489,15 +543,20 @@ def detect_anomalies_mad(
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
-        m_dev, e_dev = _abs_diff_frexp(fv, med)
-        if m_dev == 0.0:
+
+        dev2 = abs((_float_to_units(fv) << 1) - med2)
+        if dev2 == 0:
             score = 0.0
-        elif m_mad == 0.0:
+            is_anom = False
+        elif mad4 == 0:
             score = math.inf
+            is_anom = True
         else:
-            score = _safe_ldexp(k_consistency * (m_dev / m_mad), e_dev - e_mad)
+            score = _int_ratio_to_float(2 * c_num * dev2, score_den)
+            is_anom = (lhs_scale * dev2 > rhs_bound)
+
         scores.append(score)
-        if score > threshold:
+        if is_anom:
             anomalies.append(i)
 
     return AnomalyDetectionResult("mad", anomalies, scores, threshold)
@@ -615,30 +674,37 @@ def moving_average_filter(values: Sequence[float], window_size: int) -> List[flo
     total = 0
     count = 0
 
-    def units(x: float) -> int:
-        numerator, denominator = x.as_integer_ratio()
-        return numerator << (1074 - (denominator.bit_length() - 1))
-
     for v in values:
         fv = float(v)
         if len(window) == window_size:
             old = window.popleft()
             if math.isfinite(old):
-                total -= units(old)
+                total -= _float_to_units(old)
                 count -= 1
         window.append(fv)
         if math.isfinite(fv):
-            total += units(fv)
+            total += _float_to_units(fv)
             count += 1
         out.append(total / (count << 1074) if count else math.nan)
     return out
 
 
-def ema_filter(values: Sequence[float], alpha: float) -> List[float]:
-    """Causal exponential moving average filter (E11)."""
-    if not (0.0 < alpha <= 1.0):
+def _ema_step_exact(state: float, value: float, alpha_exact: Fraction) -> float:
+    s = Fraction.from_float(state)
+    v = Fraction.from_float(value)
+    return _fraction_to_float(alpha_exact * v + (1 - alpha_exact) * s)
+
+
+def ema_filter(values: Sequence[float], alpha: float, exact: bool = False) -> List[float]:
+    """Causal exponential moving average filter (E11).
+
+    When exact=False (default), uses the fast float path with constant preservation.
+    When exact=True, computes every step with single-rounding exact rational arithmetic.
+    """
+    if not math.isfinite(alpha) or not (0.0 < alpha <= 1.0):
         raise ValueError("alpha must be in (0, 1]")
 
+    alpha_exact = Fraction.from_float(alpha) if exact else None
     out: List[float] = []
     state: Optional[float] = None
     for v in values:
@@ -649,7 +715,10 @@ def ema_filter(values: Sequence[float], alpha: float) -> List[float]:
         if state is None:
             state = fv
         elif fv != state:
-            state = alpha * fv + (1.0 - alpha) * state
+            if alpha_exact is not None:
+                state = _ema_step_exact(state, fv, alpha_exact)
+            else:
+                state = alpha * fv + (1.0 - alpha) * state
         out.append(state)
     return out
 
@@ -663,7 +732,7 @@ def estimate_step_response_lag(
 ) -> Optional[int]:
     """Measure phase lag (in samples) for a filtered step signal to cross fraction of step height."""
     step_index = _require_int(step_index, "step_index")
-    if not (0.0 < fraction < 1.0):
+    if not math.isfinite(fraction) or not (0.0 < fraction < 1.0):
         raise ValueError("fraction must be in (0, 1)")
     if step_index < 0 or step_index >= len(filtered_values):
         raise ValueError("step_index out of range")
@@ -671,7 +740,12 @@ def estimate_step_response_lag(
         raise ValueError("step levels must be finite and distinct")
 
     rising = high_level > low_level
-    m_span, e_span = _abs_diff_frexp(high_level, low_level)
+    low_u = _float_to_units(low_level)
+    high_u = _float_to_units(high_level)
+    span_u = (high_u - low_u) if rising else (low_u - high_u)
+    frac_exact = Fraction.from_float(fraction)
+    frac_num = frac_exact.numerator
+    frac_den = frac_exact.denominator
 
     for i in range(step_index, len(filtered_values)):
         v = float(filtered_values[i])
@@ -682,15 +756,14 @@ def estimate_step_response_lag(
                 continue
             if v >= high_level:
                 return i - step_index
-            m_prog, e_prog = _abs_diff_frexp(v, low_level)
+            prog_u = _float_to_units(v) - low_u
         else:
             if v >= low_level:
                 continue
             if v <= high_level:
                 return i - step_index
-            m_prog, e_prog = _abs_diff_frexp(low_level, v)
+            prog_u = low_u - _float_to_units(v)
 
-        progress = _safe_ldexp(m_prog / m_span, e_prog - e_span)
-        if progress >= fraction:
+        if prog_u * frac_den >= frac_num * span_u:
             return i - step_index
     return None

@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import unittest
+from fractions import Fraction
 
 # Allow running directly from repository root without editable install
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -343,6 +344,110 @@ class TestAnomalyDetectionAndFiltering(unittest.TestCase):
             estimate_step_response_lag([-1.7e308, -0.1e308, 0.0, 1.7e308], 0, -1.7e308, 1.7e308, 0.5),
             2,
         )
+
+    def test_v044_exact_iqr_mad_ema_and_step_lag_t01_to_t12(self):
+        a = 1.0
+        b = math.nextafter(a, 2.0)
+        s = math.nextafter(0.0, 1.0)
+
+        # T01: [a, a, b, b], MAD threshold=1.0 -> no anomalies, all scores == 0.67448975...
+        mad_t01 = detect_anomalies_mad([a, a, b, b], threshold=1.0)
+        self.assertEqual(mad_t01.anomaly_indices, [])
+        for sc in mad_t01.scores:
+            self.assertTrue(math.isclose(sc, 0.6744897501960817, rel_tol=1e-12, abs_tol=0.0))
+
+        # T02: [a, b, b, b], IQR k=4.0 -> no anomalies, score at idx 0 == 3.0; k=2.9 -> [0]
+        iqr_t02 = detect_anomalies_iqr([a, b, b, b], k=4.0)
+        self.assertEqual(iqr_t02.anomaly_indices, [])
+        self.assertEqual(detect_anomalies_iqr([a, b, b, b], k=2.9).anomaly_indices, [0])
+        self.assertTrue(math.isclose(detect_anomalies_iqr([a, b, b, b], k=2.9).scores[0], 3.0, rel_tol=1e-12))
+
+        # T03: [0, 5e-324], MAD threshold=1.0 -> no anomalies, scores == 0.67448975...
+        mad_t03 = detect_anomalies_mad([0.0, s], threshold=1.0)
+        self.assertEqual(mad_t03.anomaly_indices, [])
+        self.assertTrue(math.isclose(mad_t03.scores[0], 0.6744897501960817, rel_tol=1e-12))
+        self.assertTrue(math.isclose(mad_t03.scores[1], 0.6744897501960817, rel_tol=1e-12))
+
+        # T04: +/-1e308 mixed input matches exact Fraction reference
+        mixed_ext = [-1e308, -1.0, 0.0, 1.0, 1e308]
+        self.assertEqual(detect_anomalies_iqr(mixed_ext, k=1.5).anomaly_indices, [0, 4])
+        self.assertEqual(detect_anomalies_mad(mixed_ext, threshold=3.5).anomaly_indices, [0, 4])
+
+        # T05 & T06: zero IQR and zero MAD degenerate rules
+        iqr_zero = detect_anomalies_iqr([5.0, 5.0, 5.0, 5.0, 5.0001], k=1.5)
+        self.assertEqual(iqr_zero.anomaly_indices, [4])
+        self.assertTrue(math.isinf(iqr_zero.scores[4]))
+        mad_zero = detect_anomalies_mad([5.0, 5.0, 5.0, 5.0001], threshold=3.5)
+        self.assertEqual(mad_zero.anomaly_indices, [3])
+        self.assertTrue(math.isinf(mad_zero.scores[3]))
+
+        # T07 & T08: EMA exact mode on [s, 2*s] (1.5*s -> 2*s) and normal-magnitude single rounding
+        self.assertEqual(ema_filter([s, 2.0 * s], 0.5, exact=True), [s, 2.0 * s])
+        seq_t08 = [1.0, 1.0 + 3.0 * math.ulp(1.0), 2.0]
+        ema_ex = ema_filter(seq_t08, 0.3, exact=True)
+        ref_state = seq_t08[0]
+        a_ex = Fraction.from_float(0.3)
+        for idx, x in enumerate(seq_t08):
+            if idx > 0:
+                ref_state = float(a_ex * Fraction.from_float(x) + (1 - a_ex) * Fraction.from_float(ref_state))
+            self.assertEqual(ema_ex[idx], ref_state)
+
+        # T09 & T10: exact step progress == fraction hits, 1-ULP below fraction misses
+        # Span = 2.0 (1.0 -> 3.0), fraction = 0.25 -> exact target 1.5
+        self.assertEqual(estimate_step_response_lag([1.0, 1.5, 3.0], 0, 1.0, 3.0, 0.25), 1)
+        below_target = math.nextafter(1.5, 1.0)
+        self.assertEqual(estimate_step_response_lag([1.0, below_target, 3.0], 0, 1.0, 3.0, 0.25), 2)
+
+        # T11: NaN / Inf mixed in retains invalid semantics
+        with_nan = [a, math.nan, a, b, math.inf, b]
+        mad_nan = detect_anomalies_mad(with_nan, threshold=1.0)
+        self.assertEqual(mad_nan.anomaly_indices, [])
+        self.assertTrue(math.isnan(mad_nan.scores[1]) and math.isnan(mad_nan.scores[4]))
+        iqr_nan = detect_anomalies_iqr([a, math.nan, b, b, b], k=4.0)
+        self.assertEqual(iqr_nan.anomaly_indices, [])
+        self.assertTrue(math.isnan(iqr_nan.scores[1]))
+
+        # T12: Randomized cross-check against naive Fraction oracle (including near-threshold & ties)
+        def ref_percentile_frac(sorted_f, num, den):
+            n = len(sorted_f)
+            lo, rem = divmod((n - 1) * num, den)
+            hi = min(lo + 1, n - 1)
+            return ((den - rem) * sorted_f[lo] + rem * sorted_f[hi]) / den
+
+        rng = random.Random(20261225)
+        for _ in range(40):
+            base = rng.choice([0.0, 1.0, -1e100, s])
+            step = math.ulp(base) if base != 0.0 else s
+            sample = [base + rng.randint(-3, 3) * step for _ in range(rng.randint(4, 15))]
+            sample.append(base + 20 * step)
+            k_val = 1.5
+            t_val = 1.0
+
+            # Exact Fraction IQR reference
+            sf = sorted(Fraction.from_float(x) for x in sample)
+            q1f = ref_percentile_frac(sf, 1, 4)
+            q3f = ref_percentile_frac(sf, 3, 4)
+            iqrf = q3f - q1f
+            kf = Fraction.from_float(k_val)
+            exp_iqr = [
+                idx for idx, x in enumerate(sample)
+                if (Fraction.from_float(x) < q1f and (iqrf == 0 or (q1f - Fraction.from_float(x)) > kf * iqrf))
+                or (Fraction.from_float(x) > q3f and (iqrf == 0 or (Fraction.from_float(x) - q3f) > kf * iqrf))
+            ]
+            self.assertEqual(detect_anomalies_iqr(sample, k=k_val).anomaly_indices, exp_iqr)
+
+            # Exact Fraction MAD reference
+            medf = ref_percentile_frac(sf, 1, 2)
+            devsf = sorted(abs(xf - medf) for xf in sf)
+            madf = ref_percentile_frac(devsf, 1, 2)
+            cf = Fraction.from_float(0.6744897501960817)
+            tf = Fraction.from_float(t_val)
+            exp_mad = [
+                idx for idx, x in enumerate(sample)
+                if (madf == 0 and Fraction.from_float(x) != medf)
+                or (madf > 0 and cf * abs(Fraction.from_float(x) - medf) > tf * madf)
+            ]
+            self.assertEqual(detect_anomalies_mad(sample, threshold=t_val).anomaly_indices, exp_mad)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,25 @@
 
 ---
 
+## [v0.4.4] - 2026-12-25
+
+### E05/E06 精确整数单元判定与 E11 精确舍入/阶跃比较
+- **提取公共精确二进制表示** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 抽取 `_float_to_units`（$x = u \cdot 2^{-1074}$）与 `_int_ratio_to_float` 供 E05、E06、E10、E11 共用。
+- **E05 IQR & E06 MAD 全 `float64` 精确分类** — `python/qa_pipeline/stats_and_anomaly.py`
+  - E05 直接在整数单元下计算 $4 Q_1$、$4 Q_3$ 与 $4 \cdot \text{IQR}$，并与 `Fraction.from_float(k)` 交叉相乘判定，消除 `[a, b, b, b]`（$a=1.0, b=\text{nextafter}(a, 2.0)$）分位数舍入导致的 $\text{IQR} = 0$ 误报。
+  - E06 直接计算 $2 \cdot \text{median}$，并通过 $O(N)$ 双向外扩归并求 $4 \cdot \text{MAD}$（免去二次排序），与精确常数及阈值交叉相乘判定，消除 `[a, a, b, b]` 中位数提前舍入导致的误报。
+- **E11 EMA 精确模式与阶跃延迟精确比较** — `python/qa_pipeline/stats_and_anomaly.py`
+  - `ema_filter(..., exact=False)` 新增 `exact=True` 模式，单步使用 `Fraction.from_float` 精确加权并单次舍入回 `float`（修复 `[s, 2*s]` 次正规数舍入偏差）。
+  - `estimate_step_response_lag` 在阶跃区间内部改用整数单元交叉乘法精确判定进度 `>= fraction`。
+- **T01–T12 回归测试与 $10^3$–$10^5$ 性能基线** — `python/tests/test_stats_and_anomaly.py`
+  - 补充 T01–T12（含 `Fraction` 精确参考实现 40 组随机对拍）。
+  - 实测性能（macOS Python 3.15）：$N=10^5$ 常规信号下 IQR `600.92 ms`（`6.01 us/sample`）、MAD `1560.81 ms`（`15.61 us/sample`），峰值内存 `21.70 MB`，严格线性扩展。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**12/12 测试全部通过**（`0.009s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.28s`）。
+
 ## [v0.4.3] - 2026-12-25
 
 ### E05/E06 极端阈值比值与 E11 阶跃相对进度精度修复
