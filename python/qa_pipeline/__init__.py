@@ -1,4 +1,5 @@
 from .episode_builder import (
+    ALL_KNOWN_QUALITY_MASK,
     FATAL_QUALITY_MASK,
     STRICT_REJECT_MASK,
     EpisodeSlice,
@@ -42,6 +43,7 @@ from .stats_and_anomaly import (
 )
 
 __all__ = [
+    "ALL_KNOWN_QUALITY_MASK",
     "AnomalyDetectionResult",
     "BasicStatsReport",
     "DetectorEvaluation",

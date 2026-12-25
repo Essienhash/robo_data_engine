@@ -39,6 +39,19 @@ class FrameQualityFlag(IntFlag):
     BAD_EXPOSURE = 1 << 7
 
 
+# 所有已定义质量位的合集，用于校验未知位
+ALL_KNOWN_QUALITY_MASK = (
+    FrameQualityFlag.RAW
+    | FrameQualityFlag.INTERPOLATED
+    | FrameQualityFlag.ZOH
+    | FrameQualityFlag.MISSING
+    | FrameQualityFlag.OUTLIER
+    | FrameQualityFlag.NON_FINITE
+    | FrameQualityFlag.BLURRY
+    | FrameQualityFlag.BAD_EXPOSURE
+)
+_KNOWN_QUALITY_BITS = int(ALL_KNOWN_QUALITY_MASK)
+
 # 默认致命缺陷掩码：缺失或非有限值直接判无效
 FATAL_QUALITY_MASK = FrameQualityFlag.MISSING | FrameQualityFlag.NON_FINITE
 
@@ -279,6 +292,15 @@ def generate_frame_quality_flags(
     return flags
 
 
+def _validate_quality_flag(flag: object, name: str) -> FrameQualityFlag:
+    if not isinstance(flag, FrameQualityFlag):
+        raise ValueError(f"{name} must be a FrameQualityFlag")
+    raw = int(flag)
+    if raw < 0 or (raw & ~_KNOWN_QUALITY_BITS) != 0:
+        raise ValueError(f"{name} contains unknown quality bits: {raw}")
+    return flag
+
+
 def flags_to_valid_mask(
     flags: Sequence[FrameQualityFlag],
     reject_mask: FrameQualityFlag = FATAL_QUALITY_MASK,
@@ -286,14 +308,13 @@ def flags_to_valid_mask(
     """Project FrameQualityFlag sequence to a boolean valid mask.
 
     A frame is valid iff (flag & reject_mask) == FrameQualityFlag.NONE.
+    Rejects non-FrameQualityFlag values and any unknown/undefined quality bits.
     """
-    if not isinstance(reject_mask, FrameQualityFlag):
-        raise ValueError("reject_mask must be a FrameQualityFlag")
+    validated_reject = _validate_quality_flag(reject_mask, "reject_mask")
     mask: List[bool] = []
     for i, flag in enumerate(flags):
-        if not isinstance(flag, FrameQualityFlag):
-            raise ValueError(f"flags[{i}] must be a FrameQualityFlag")
-        mask.append((flag & reject_mask) == FrameQualityFlag.NONE)
+        validated_flag = _validate_quality_flag(flag, f"flags[{i}]")
+        mask.append((validated_flag & validated_reject) == FrameQualityFlag.NONE)
     return mask
 
 
@@ -405,6 +426,8 @@ def extract_valid_segments(
       is_hard_cut is True, allowing short interior gaps (<= max_gap_ns and
       <= max_gap_frames) to stay inside the segment while trimming any leading
       or trailing invalid frames so start_idx and end_idx - 1 are always valid.
+      Requires at least one of max_gap_ns or max_gap_frames to prevent
+      unbounded gap bridging.
 
     Filtering behavior:
     - Keeps a segment iff valid_frame_count >= min_frames AND
@@ -429,6 +452,11 @@ def extract_valid_segments(
 
     if not isinstance(bridge_short_gaps, bool):
         raise ValueError("bridge_short_gaps must be a bool")
+
+    if bridge_short_gaps and max_gap_ns is None and max_gap_frames is None:
+        raise ValueError(
+            "bridge_short_gaps=True requires at least one of max_gap_ns or max_gap_frames"
+        )
 
     # Validate max_gap_* consistently even when bridge_short_gaps is False
     if max_gap_ns is not None:
@@ -515,7 +543,11 @@ def compute_multimodal_completeness(
     min_modality_completeness: Optional[float] = None,
     min_joint_completeness: Optional[float] = None,
 ) -> MultimodalCompletenessReport:
-    """Compute per-modality and joint-aligned completeness across sensor streams."""
+    """Compute per-modality and joint-aligned completeness across sensor streams.
+
+    When total_frames == 0, passed_gate is unconditionally False (even if thresholds
+    are None or 0.0) so empty datasets cannot pass training admission gates.
+    """
     if not modality_masks:
         raise ValueError("modality_masks must contain at least one modality")
 
@@ -569,8 +601,10 @@ def compute_multimodal_completeness(
     joint_missing_frames = total_frames - joint_valid_frames
     joint_rate = (joint_valid_frames / total_frames) if total_frames > 0 else 0.0
 
-    passed_gate = len(failed_modalities) == 0 and (
-        min_joint_thr is None or joint_rate >= min_joint_thr
+    passed_gate = (
+        total_frames > 0
+        and len(failed_modalities) == 0
+        and (min_joint_thr is None or joint_rate >= min_joint_thr)
     )
 
     return MultimodalCompletenessReport(

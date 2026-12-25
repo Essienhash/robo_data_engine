@@ -4,6 +4,23 @@
 
 ---
 
+## [v0.5.1] - 2026-12-25
+
+### F01 / F04 / F05 代码评审修复
+- **F04 空数据准入保护** — `python/qa_pipeline/episode_builder.py`
+  - 修复 `compute_multimodal_completeness` 在 `total_frames == 0` 且未配置门槛或门槛为 `0.0` 时 `passed_gate` 返回 `True` 的问题；空序列现在无条件判定 `passed_gate = False`。
+- **F01 短缺口桥接上限保护** — `python/qa_pipeline/episode_builder.py`
+  - 在 `extract_valid_segments` 中要求启用 `bridge_short_gaps=True` 时必须至少提供 `max_gap_ns` 或 `max_gap_frames`，否则抛出 `ValueError`，防止意外桥接任意长度的缺失区间。
+- **F05 未知质量位严格校验** — `python/qa_pipeline/episode_builder.py`、`python/qa_pipeline/__init__.py`
+  - 导出 `ALL_KNOWN_QUALITY_MASK`，在 `flags_to_valid_mask` 中对 `flags` 元素与 `reject_mask` 校验未知质量位（如 `FrameQualityFlag(256)`），发现未定义位时抛出 `ValueError`。
+- **回归测试** — `python/tests/test_episode_builder.py`
+  - 新增 `test_v051_review_regressions`，覆盖 F04 默认/零门槛空序列拒入、F01 无上限桥接抛异常与带 `max_gap_frames` 正常切段、F05 未知位拦截与合法补集掩码验证。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**26/26 测试全部通过**（`0.018s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.27s`）。
+- 执行 `git diff --check`：通过。
+
 ## [v0.5.0] - 2026-12-25
 
 ### 第五阶段 Step 1：有效数据片段提取与多模态质量评估（F01–F05 P0 实现 + F03/F06/F07 P1 预留）

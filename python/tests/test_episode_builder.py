@@ -14,6 +14,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from python.qa_pipeline import (  # noqa: E402
+    ALL_KNOWN_QUALITY_MASK,
     FATAL_QUALITY_MASK,
     STRICT_REJECT_MASK,
     EpisodeSlice,
@@ -430,6 +431,68 @@ class TestEpisodeBuilder(unittest.TestCase):
             compute_laplacian_variance([[0.0, 0.0], [0.0, 0.0]])
         with self.assertRaises(NotImplementedError):
             analyze_exposure([[128.0]])
+
+    # ==========================================
+    # v0.5.1 代码评审回归测试
+    # ==========================================
+    def test_v051_review_regressions(self):
+        # 1. [P2] F04 空数据在默认门槛（None）及零门槛（0.0）下均不得通过准入
+        empty_default = compute_multimodal_completeness({"camera": [], "imu": []})
+        self.assertEqual(empty_default.total_frames, 0)
+        self.assertFalse(empty_default.passed_gate)
+
+        empty_zero_thr = compute_multimodal_completeness(
+            {"camera": [], "imu": []},
+            min_modality_completeness=0.0,
+            min_joint_completeness=0.0,
+        )
+        self.assertFalse(empty_zero_thr.passed_gate)
+
+        # 2. [P2] F01 启用 bridge_short_gaps=True 必须提供 max_gap_ns 或 max_gap_frames
+        with self.assertRaises(ValueError):
+            extract_valid_segments([True] + [False] * 1000 + [True], bridge_short_gaps=True)
+        with self.assertRaises(ValueError):
+            extract_valid_segments([], bridge_short_gaps=True)
+        # 提供 max_gap_frames 后正常切段
+        split_segs = extract_valid_segments(
+            [True] + [False] * 10 + [True],
+            max_gap_frames=3,
+            bridge_short_gaps=True,
+        )
+        self.assertEqual(
+            split_segs,
+            [
+                ValidSegment(0, 1, 1, 1, 0, None),
+                ValidSegment(11, 12, 1, 1, 0, None),
+            ],
+        )
+
+        # 3. [P3] F05 flags_to_valid_mask 拒绝未知质量位
+        with self.assertRaises(ValueError):
+            flags_to_valid_mask([FrameQualityFlag(256)], STRICT_REJECT_MASK)
+        with self.assertRaises(ValueError):
+            flags_to_valid_mask(
+                [FrameQualityFlag.RAW | FrameQualityFlag(1 << 9)], FATAL_QUALITY_MASK
+            )
+        with self.assertRaises(ValueError):
+            flags_to_valid_mask([FrameQualityFlag(511)], FATAL_QUALITY_MASK)
+        with self.assertRaises(ValueError):
+            flags_to_valid_mask([FrameQualityFlag.RAW], FrameQualityFlag(256))
+        with self.assertRaises(ValueError):
+            flags_to_valid_mask([FrameQualityFlag.RAW], FrameQualityFlag.MISSING | FrameQualityFlag(1 << 10))
+
+        # 合法已知位与补集掩码（~RAW 仅保留已定义位）应正常工作
+        self.assertEqual(
+            flags_to_valid_mask(
+                [FrameQualityFlag.NONE, FrameQualityFlag.RAW, FrameQualityFlag.INTERPOLATED],
+                reject_mask=~FrameQualityFlag.RAW,
+            ),
+            [True, True, False],
+        )
+        self.assertEqual(
+            flags_to_valid_mask([FrameQualityFlag.NONE], reject_mask=ALL_KNOWN_QUALITY_MASK),
+            [True],
+        )
 
 
 if __name__ == "__main__":
