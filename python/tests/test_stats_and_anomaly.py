@@ -24,6 +24,7 @@ from python.qa_pipeline.stats_and_anomaly import (  # noqa: E402
     detect_anomalies_zscore,
     detect_rate_of_change,
     ema_filter,
+    evaluate_anomaly_detector,
     estimate_step_response_lag,
     moving_average_filter,
     percentile,
@@ -109,6 +110,40 @@ class TestBasicStatsAndValidity(unittest.TestCase):
 
 
 class TestAnomalyDetectionAndFiltering(unittest.TestCase):
+    def test_review_regressions(self):
+        for invalid in (math.nan, math.inf, -math.inf):
+            with self.assertRaises(ValueError):
+                check_physical_range([1.0], max_limit=invalid)
+            for detector in (detect_anomalies_zscore, detect_anomalies_mad):
+                with self.assertRaises(ValueError):
+                    detector([1.0], threshold=invalid)
+            with self.assertRaises(ValueError):
+                detect_anomalies_iqr([1.0], k=invalid)
+            with self.assertRaises(ValueError):
+                detect_rate_of_change([0, 1], [0, invalid], max_abs_rate=1)
+            with self.assertRaises(ValueError):
+                estimate_step_response_lag([0, 1], 0, 0, invalid)
+        for times in ([1, 1], [2, 1]):
+            with self.assertRaises(ValueError):
+                detect_rate_of_change([0, 100], times, max_abs_rate=1)
+        with self.assertRaises(ValueError):
+            evaluate_anomaly_detector("test", 2, [5], [5])
+        self.assertEqual(evaluate_anomaly_detector("test", 2, [], []).f1_score, 0.0)
+        self.assertEqual(compute_basic_stats([1e308, 1e308]).mean, 1e308)
+        with self.assertRaises(OverflowError):
+            compute_basic_stats([-1e308, 1e308])
+        result = moving_average_filter([math.nan, 1e16, 1, 1, math.inf, math.nan], 2)
+        for invalid_window in (1.5, math.nan, 0):
+            with self.assertRaises(ValueError):
+                moving_average_filter([1, 2], invalid_window)
+        self.assertTrue(math.isnan(result[0]) and math.isnan(result[-1]))
+        self.assertAlmostEqual(result[3], 1.0)
+        self.assertEqual(moving_average_filter([1e308, 1e308, -1e308], 2), [1e308, 1e308, 0.0])
+        with self.assertRaises(ValueError):
+            estimate_step_response_lag([1], 0, 1, 1)
+        self.assertEqual(estimate_step_response_lag([10, 6, 4, 0], 0, 10, 0), 2)
+        self.assertEqual(estimate_step_response_lag([-1e308, 0.0], 0, -1e308, 1e308), 1)
+
     def test_t09_masking_effect_on_spikes(self):
         """Extreme spike masking: Z-score can miss secondary spikes while MAD/IQR remain robust."""
         rng = random.Random(2026)
@@ -201,6 +236,44 @@ class TestAnomalyDetectionAndFiltering(unittest.TestCase):
             ema_filter(step_sig, alpha=0.0)
         with self.assertRaises(ValueError):
             ema_filter(step_sig, alpha=1.5)
+
+    def test_v041_numeric_stability_and_type_checks(self):
+        # 1. Z-score / IQR / MAD scaled computation avoids overflow at +/-1e308
+        extreme = [-1e308, -1e308, -1e308, -1e308, -1e308, 1e308]
+        z_res = detect_anomalies_zscore(extreme, threshold=2.0)
+        iqr_res = detect_anomalies_iqr(extreme, k=1.5)
+        mad_res = detect_anomalies_mad(extreme, threshold=3.5)
+        self.assertEqual(z_res.anomaly_indices, [5])
+        self.assertEqual(iqr_res.anomaly_indices, [5])
+        self.assertEqual(mad_res.anomaly_indices, [5])
+        self.assertEqual(detect_anomalies_zscore([1e308, 1e308]).anomaly_indices, [])
+
+        # 2. E09 scaled rate avoids false jump when diff overflows to inf
+        roc = detect_rate_of_change([-1e308, 1e308], timestamps_s=[0.0, 1e308], max_abs_rate=3.0)
+        self.assertAlmostEqual(roc.rates[0], 2.0)
+        self.assertEqual(roc.jump_indices, [])
+
+        # 3. Strict integer checks reject bool and float
+        with self.assertRaises(ValueError):
+            compute_basic_stats([1.0, 2.0, 3.0], ddof=True)
+        with self.assertRaises(ValueError):
+            evaluate_anomaly_detector("zscore", True, [], [])
+        with self.assertRaises(ValueError):
+            evaluate_anomaly_detector("zscore", 3, [True], [])
+        with self.assertRaises(ValueError):
+            evaluate_anomaly_detector("zscore", 3, [], [False])
+        with self.assertRaises(ValueError):
+            moving_average_filter([1.0, 2.0], window_size=True)
+        with self.assertRaises(ValueError):
+            estimate_step_response_lag([0.0, 10.0], step_index=True, low_level=0.0, high_level=10.0)
+
+        # 4. compare_anomaly_detectors evaluates strictly over finite samples (NaN/Inf do not dilute FPR)
+        base = [0.0] * 10 + [10.0] + [math.nan] * 50
+        evals = compare_anomaly_detectors(base, [10])
+        self.assertEqual(evals["zscore"].tp + evals["zscore"].fp + evals["zscore"].fn + evals["zscore"].tn, 11)
+        self.assertEqual(evals["zscore"].tn, 10)
+        with self.assertRaises(ValueError):
+            compare_anomaly_detectors(base, [11])  # points to NaN
 
 
 if __name__ == "__main__":

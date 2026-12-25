@@ -4,6 +4,35 @@
 
 ---
 
+## [v0.4.1] - 2026-12-25
+
+### Python 质检修复与性能优化
+- `python/qa_pipeline/stats_and_anomaly.py` 增加量程、阈值、时间戳和评估索引校验，明确无正样本时的指标口径。基础统计使用标准库精确累加，超出浮点方差范围时报错。
+- E10 使用队列和增量整数累加维护滑动均值，避免窗口重复扫描及浮点累加溢出。E11 拒绝非有限或相同的阶跃水平。
+- `python/tests/test_stats_and_anomaly.py` 补充回归用例，`.gitignore` 忽略 Python 字节码缓存。
+
+### 验证
+- `python3 -m unittest discover -s python/tests -v`：8/8 通过。
+- `./scripts/run_tests.sh`：C++ CTest 9/9 通过，报告 `test-reports/test-report-20261225-162022.md`。
+
+---
+
+## [v0.4.1] - 2026-12-25
+
+### Python 离线质检流水线数值稳健性与边界加固（E01–E11）
+- **数值防溢出与缩放计算** — `python/qa_pipeline/stats_and_anomaly.py`
+  - E01 `compute_basic_stats` 使用 `statistics.mean` / `statistics.pvariance` 防 `[1e308, 1e308]` 中间溢出；E10 `moving_average_filter` 改用 `deque` + `2^-1074` 精确整数累加器实现严格 $O(N)$、零浮点漂移与零溢出。
+  - E04/E05/E06（Z-score / IQR / MAD）统一按 `scale = max(|x|)` 缩放到 `[-1, 1]` 后再计算均值、标准差、分位数、IQR 与 MAD，彻底消除 `±1e308` 减法与平方溢出。
+  - E09 `detect_rate_of_change` 校验 `timestamps_s` 严格递增并清理不可达死代码；当 `diff = v_curr - v_prev` 溢出为 `±inf` 时改用缩放公式计算真实变化率，避免 `[-1e308, 1e308]` 跨 `1e308` 秒误报。
+- **严格整数校验与 T09 有限样本评估口径** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 新增 `_require_int` 统一拒绝 `bool` 与非整数，覆盖 `ddof`、`total_count`、`window_size`、`step_index` 及转集合前的评估索引校验；E04–E09 所有阈值均校验 `math.isfinite`。
+  - `evaluate_anomaly_detector` 零分母指标统一返回 `0.0`；`compare_anomaly_detectors` 严格仅在有限样本上评估，避免 `NaN`/`Inf` 计入 `TN` 稀释误报率（FPR）。
+- **回归测试与仓库清理** — `python/tests/test_stats_and_anomaly.py`, `.gitignore`
+  - 补充 `±1e308` 异常检测、E09 缩放变化率、`bool` 拒绝及含 `NaN` 样本 FPR 不稀释测试；`.gitignore` 新增 `__pycache__/` 与 `*.pyc`。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**9/9 测试全部通过**（`0.003s`）。
+
 ## [v0.4.0] - 2026-12-25
 
 ### Python 离线质检与异常检测流水线（E01–E11）

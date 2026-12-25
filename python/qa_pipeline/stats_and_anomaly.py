@@ -7,6 +7,8 @@ designed for offline robotics data inspection, cleaning, and quantitative evalua
 from __future__ import annotations
 
 import math
+import statistics
+from collections import deque
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set
 
@@ -80,6 +82,15 @@ class DetectorEvaluation:
 
 
 # ==========================================
+# 内部参数校验辅助
+# ==========================================
+def _require_int(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    return value
+
+
+# ==========================================
 # E08: NaN / Inf 数值有效性检查
 # ==========================================
 def check_numeric_validity(values: Sequence[float]) -> NumericValidityReport:
@@ -135,6 +146,7 @@ def percentile(sorted_values: Sequence[float], q: float) -> float:
 
 def compute_basic_stats(values: Sequence[float], ddof: int = 0) -> BasicStatsReport:
     """Compute E01 (mean/var/std), E02 (P50/P95/P99), and E03 (median) on finite values."""
+    ddof = _require_int(ddof, "ddof")
     if ddof < 0:
         raise ValueError("ddof must be non-negative")
 
@@ -145,9 +157,14 @@ def compute_basic_stats(values: Sequence[float], ddof: int = 0) -> BasicStatsRep
     if n <= ddof:
         raise ValueError(f"finite sample count ({n}) must be greater than ddof ({ddof})")
 
-    mean_val = math.fsum(finite) / n
-    sq_sum = math.fsum((x - mean_val) ** 2 for x in finite)
-    var_val = sq_sum / (n - ddof)
+    # The standard library accumulates exact ratios for finite floats.
+    mean_val = statistics.mean(finite)
+    try:
+        var_val = statistics.pvariance(finite) * (n / (n - ddof))
+    except OverflowError as exc:
+        raise OverflowError("variance exceeds the floating-point range") from exc
+    if not math.isfinite(var_val):
+        raise OverflowError("variance exceeds the floating-point range")
     std_val = math.sqrt(var_val)
 
     sorted_finite = sorted(finite)
@@ -178,6 +195,8 @@ def check_physical_range(
     max_limit: Optional[float] = None,
     inclusive: bool = True,
 ) -> RangeCheckReport:
+    if any(limit is not None and not math.isfinite(limit) for limit in (min_limit, max_limit)):
+        raise ValueError("range limits must be finite")
     if min_limit is not None and max_limit is not None and min_limit > max_limit:
         raise ValueError("min_limit must be <= max_limit")
 
@@ -230,11 +249,15 @@ def detect_rate_of_change(
     n = len(values)
     if timestamps_s is not None and len(timestamps_s) != n:
         raise ValueError("timestamps_s must have the same length as values")
-    if max_abs_diff is not None and max_abs_diff < 0.0:
+    if max_abs_diff is not None and (not math.isfinite(max_abs_diff) or max_abs_diff < 0.0):
         raise ValueError("max_abs_diff must be non-negative")
-    if max_abs_rate is not None and max_abs_rate < 0.0:
+    if max_abs_rate is not None and (not math.isfinite(max_abs_rate) or max_abs_rate < 0.0):
         raise ValueError("max_abs_rate must be non-negative")
 
+    if timestamps_s is not None:
+        times = [float(t) for t in timestamps_s]
+        if any(not math.isfinite(t) for t in times) or any(b <= a for a, b in zip(times, times[1:])):
+            raise ValueError("timestamps_s must be finite and strictly increasing")
     if n < 2:
         return RateOfChangeReport(first_diffs=[], rates=[], jump_indices=[])
 
@@ -256,18 +279,22 @@ def detect_rate_of_change(
         if timestamps_s is None:
             dt = 1.0
         else:
-            dt = float(timestamps_s[i]) - float(timestamps_s[i - 1])
+            dt = times[i] - times[i - 1]
+            if not math.isfinite(dt):
+                raise ValueError("timestamp interval exceeds the floating-point range")
 
-        if not math.isfinite(dt) or dt <= 0.0:
-            rate = math.nan
-        else:
+        if math.isfinite(diff):
             rate = diff / dt
+        else:
+            scale = max(abs(v_curr), abs(v_prev))
+            scaled_diff = (v_curr / scale) - (v_prev / scale)
+            rate = scaled_diff * (scale / dt)
         rates.append(rate)
 
         is_jump = False
         if max_abs_diff is not None and abs(diff) > max_abs_diff:
             is_jump = True
-        if max_abs_rate is not None and math.isfinite(rate) and abs(rate) > max_abs_rate:
+        if max_abs_rate is not None and abs(rate) > max_abs_rate:
             is_jump = True
         if is_jump:
             jump_indices.append(i)
@@ -282,15 +309,21 @@ def detect_anomalies_zscore(
     values: Sequence[float],
     threshold: float = 3.0,
 ) -> AnomalyDetectionResult:
-    if threshold <= 0.0:
+    if not math.isfinite(threshold) or threshold <= 0.0:
         raise ValueError("threshold must be positive")
 
     finite = [float(v) for v in values if math.isfinite(float(v))]
     if not finite:
         return AnomalyDetectionResult("zscore", [], [math.nan] * len(values), threshold)
 
-    mean_val = math.fsum(finite) / len(finite)
-    std_val = math.sqrt(math.fsum((x - mean_val) ** 2 for x in finite) / len(finite))
+    scale = max(abs(x) for x in finite)
+    if scale == 0.0:
+        scores = [0.0 if math.isfinite(float(v)) else math.nan for v in values]
+        return AnomalyDetectionResult("zscore", [], scores, threshold)
+
+    scaled_finite = [x / scale for x in finite]
+    mean_s = math.fsum(scaled_finite) / len(scaled_finite)
+    std_s = math.sqrt(math.fsum((x - mean_s) ** 2 for x in scaled_finite) / len(scaled_finite))
 
     scores: List[float] = []
     anomalies: List[int] = []
@@ -299,7 +332,7 @@ def detect_anomalies_zscore(
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
-        score = abs(fv - mean_val) / std_val if std_val > 0.0 else 0.0
+        score = abs((fv / scale) - mean_s) / std_s if std_s > 0.0 else 0.0
         scores.append(score)
         if score > threshold:
             anomalies.append(i)
@@ -311,15 +344,21 @@ def detect_anomalies_iqr(
     values: Sequence[float],
     k: float = 1.5,
 ) -> AnomalyDetectionResult:
-    if k <= 0.0:
+    if not math.isfinite(k) or k <= 0.0:
         raise ValueError("k must be positive")
 
-    sorted_finite = sorted(float(v) for v in values if math.isfinite(float(v)))
-    if not sorted_finite:
+    finite = [float(v) for v in values if math.isfinite(float(v))]
+    if not finite:
         return AnomalyDetectionResult("iqr", [], [math.nan] * len(values), k)
 
-    q1 = percentile(sorted_finite, 25.0)
-    q3 = percentile(sorted_finite, 75.0)
+    scale = max(abs(x) for x in finite)
+    if scale == 0.0:
+        scores = [0.0 if math.isfinite(float(v)) else math.nan for v in values]
+        return AnomalyDetectionResult("iqr", [], scores, k)
+
+    sorted_scaled = sorted(x / scale for x in finite)
+    q1 = percentile(sorted_scaled, 25.0)
+    q3 = percentile(sorted_scaled, 75.0)
     iqr = q3 - q1
     lower = q1 - k * iqr
     upper = q3 + k * iqr
@@ -332,14 +371,15 @@ def detect_anomalies_iqr(
             scores.append(math.nan)
             continue
 
-        if fv < lower:
-            dist = lower - fv
-            score = (q1 - fv) / iqr if iqr > 0.0 else math.inf
+        sv = fv / scale
+        if sv < lower:
+            dist = lower - sv
+            score = (q1 - sv) / iqr if iqr > 0.0 else math.inf
             anomalies.append(i)
             scores.append(score if dist > 0.0 else 0.0)
-        elif fv > upper:
-            dist = fv - upper
-            score = (fv - q3) / iqr if iqr > 0.0 else math.inf
+        elif sv > upper:
+            dist = sv - upper
+            score = (sv - q3) / iqr if iqr > 0.0 else math.inf
             anomalies.append(i)
             scores.append(score if dist > 0.0 else 0.0)
         else:
@@ -352,15 +392,21 @@ def detect_anomalies_mad(
     values: Sequence[float],
     threshold: float = 3.5,
 ) -> AnomalyDetectionResult:
-    if threshold <= 0.0:
+    if not math.isfinite(threshold) or threshold <= 0.0:
         raise ValueError("threshold must be positive")
 
-    sorted_finite = sorted(float(v) for v in values if math.isfinite(float(v)))
-    if not sorted_finite:
+    finite = [float(v) for v in values if math.isfinite(float(v))]
+    if not finite:
         return AnomalyDetectionResult("mad", [], [math.nan] * len(values), threshold)
 
-    med = percentile(sorted_finite, 50.0)
-    abs_devs = sorted(abs(x - med) for x in sorted_finite)
+    scale = max(abs(x) for x in finite)
+    if scale == 0.0:
+        scores = [0.0 if math.isfinite(float(v)) else math.nan for v in values]
+        return AnomalyDetectionResult("mad", [], scores, threshold)
+
+    sorted_scaled = sorted(x / scale for x in finite)
+    med = percentile(sorted_scaled, 50.0)
+    abs_devs = sorted(abs(x - med) for x in sorted_scaled)
     mad = percentile(abs_devs, 50.0)
 
     # Normal-distribution consistency constant: Phi^-1(0.75) ≈ 0.67448975
@@ -373,7 +419,7 @@ def detect_anomalies_mad(
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
-        dev = abs(fv - med)
+        dev = abs((fv / scale) - med)
         if mad > 0.0:
             score = k_consistency * dev / mad
         else:
@@ -394,11 +440,24 @@ def evaluate_anomaly_detector(
     predicted_indices: Sequence[int],
     ground_truth_indices: Sequence[int],
 ) -> DetectorEvaluation:
+    """Evaluate binary anomaly predictions over [0, total_count); zero-division metrics return 0.0."""
+    total_count = _require_int(total_count, "total_count")
     if total_count < 0:
         raise ValueError("total_count must be non-negative")
 
-    pred_set: Set[int] = set(predicted_indices)
-    gt_set: Set[int] = set(ground_truth_indices)
+    pred_set: Set[int] = set()
+    for idx in predicted_indices:
+        iv = _require_int(idx, "predicted index")
+        if not (0 <= iv < total_count):
+            raise ValueError("indices must be integers in [0, total_count)")
+        pred_set.add(iv)
+
+    gt_set: Set[int] = set()
+    for idx in ground_truth_indices:
+        iv = _require_int(idx, "ground truth index")
+        if not (0 <= iv < total_count):
+            raise ValueError("indices must be integers in [0, total_count)")
+        gt_set.add(iv)
 
     tp = len(pred_set & gt_set)
     fp = len(pred_set - gt_set)
@@ -407,10 +466,10 @@ def evaluate_anomaly_detector(
 
     positives = tp + fn
     negatives = fp + tn
-    detection_rate = (tp / positives) if positives > 0 else 1.0
+    detection_rate = (tp / positives) if positives > 0 else 0.0
     fnr = (fn / positives) if positives > 0 else 0.0
     fpr = (fp / negatives) if negatives > 0 else 0.0
-    precision = (tp / (tp + fp)) if (tp + fp) > 0 else 1.0
+    precision = (tp / (tp + fp)) if (tp + fp) > 0 else 0.0
     f1 = (2.0 * precision * detection_rate / (precision + detection_rate)) if (precision + detection_rate) > 0 else 0.0
 
     return DetectorEvaluation(
@@ -434,15 +493,37 @@ def compare_anomaly_detectors(
     iqr_k: float = 1.5,
     mad_threshold: float = 3.5,
 ) -> Dict[str, DetectorEvaluation]:
+    """Compare E04/E05/E06 strictly over finite samples (excluding NaN/Inf from TN)."""
     n = len(values)
+    finite_map: Dict[int, int] = {}
+    for orig_idx, v in enumerate(values):
+        if math.isfinite(float(v)):
+            finite_map[orig_idx] = len(finite_map)
+
+    mapped_gt: List[int] = []
+    for idx in ground_truth_indices:
+        iv = _require_int(idx, "ground truth index")
+        if not (0 <= iv < n):
+            raise ValueError("ground_truth_indices must be integers in [0, len(values))")
+        if iv not in finite_map:
+            raise ValueError("ground_truth_indices cannot reference non-finite samples")
+        mapped_gt.append(finite_map[iv])
+
+    finite_count = len(finite_map)
     z_res = detect_anomalies_zscore(values, threshold=zscore_threshold)
     iqr_res = detect_anomalies_iqr(values, k=iqr_k)
     mad_res = detect_anomalies_mad(values, threshold=mad_threshold)
 
     return {
-        "zscore": evaluate_anomaly_detector("zscore", n, z_res.anomaly_indices, ground_truth_indices),
-        "iqr": evaluate_anomaly_detector("iqr", n, iqr_res.anomaly_indices, ground_truth_indices),
-        "mad": evaluate_anomaly_detector("mad", n, mad_res.anomaly_indices, ground_truth_indices),
+        "zscore": evaluate_anomaly_detector(
+            "zscore", finite_count, [finite_map[i] for i in z_res.anomaly_indices], mapped_gt
+        ),
+        "iqr": evaluate_anomaly_detector(
+            "iqr", finite_count, [finite_map[i] for i in iqr_res.anomaly_indices], mapped_gt
+        ),
+        "mad": evaluate_anomaly_detector(
+            "mad", finite_count, [finite_map[i] for i in mad_res.anomaly_indices], mapped_gt
+        ),
     }
 
 
@@ -451,21 +532,33 @@ def compare_anomaly_detectors(
 # ==========================================
 def moving_average_filter(values: Sequence[float], window_size: int) -> List[float]:
     """Causal trailing moving average filter (E10)."""
+    window_size = _require_int(window_size, "window_size")
     if window_size <= 0:
-        raise ValueError("window_size must be positive")
+        raise ValueError("window_size must be a positive integer")
 
     out: List[float] = []
-    window: List[float] = []
+    window = deque()
+    # Every finite binary64 value is an integer multiple of 2**-1074.
+    # An integer sum makes removal exact and avoids cancellation and float overflow.
+    total = 0
+    count = 0
+
+    def units(x: float) -> int:
+        numerator, denominator = x.as_integer_ratio()
+        return numerator << (1074 - (denominator.bit_length() - 1))
+
     for v in values:
         fv = float(v)
+        if len(window) == window_size:
+            old = window.popleft()
+            if math.isfinite(old):
+                total -= units(old)
+                count -= 1
         window.append(fv)
-        if len(window) > window_size:
-            window.pop(0)
-        finite_win = [x for x in window if math.isfinite(x)]
-        if not finite_win:
-            out.append(math.nan)
-        else:
-            out.append(math.fsum(finite_win) / len(finite_win))
+        if math.isfinite(fv):
+            total += units(fv)
+            count += 1
+        out.append(total / (count << 1074) if count else math.nan)
     return out
 
 
@@ -497,12 +590,15 @@ def estimate_step_response_lag(
     fraction: float = 0.5,
 ) -> Optional[int]:
     """Measure phase lag (in samples) for a filtered step signal to cross fraction of step height."""
+    step_index = _require_int(step_index, "step_index")
     if not (0.0 < fraction < 1.0):
         raise ValueError("fraction must be in (0, 1)")
     if step_index < 0 or step_index >= len(filtered_values):
         raise ValueError("step_index out of range")
+    if not (math.isfinite(low_level) and math.isfinite(high_level)) or low_level == high_level:
+        raise ValueError("step levels must be finite and distinct")
 
-    target = low_level + fraction * (high_level - low_level)
+    target = (1.0 - fraction) * low_level + fraction * high_level
     rising = high_level >= low_level
     for i in range(step_index, len(filtered_values)):
         v = float(filtered_values[i])

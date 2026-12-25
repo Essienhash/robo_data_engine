@@ -3,8 +3,18 @@ build/
 build-tests/
 cmake-build-*/
 
+docs/
+
 # Test outputs
 test-reports/
 
 # macOS
 .DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Python bytecode
+__pycache__/
+*.pyc
