@@ -1,6 +1,7 @@
 from .episode_builder import (
     ALL_KNOWN_QUALITY_MASK,
     FATAL_QUALITY_MASK,
+    SOURCE_QUALITY_MASK,
     STRICT_REJECT_MASK,
     EpisodeSlice,
     EpisodeState,
@@ -59,6 +60,7 @@ __all__ = [
     "NumericValidityReport",
     "RangeCheckReport",
     "RateOfChangeReport",
+    "SOURCE_QUALITY_MASK",
     "STRICT_REJECT_MASK",
     "ValidSegment",
     "analyze_exposure",

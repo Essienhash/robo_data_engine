@@ -16,6 +16,7 @@ if REPO_ROOT not in sys.path:
 from python.qa_pipeline import (  # noqa: E402
     ALL_KNOWN_QUALITY_MASK,
     FATAL_QUALITY_MASK,
+    SOURCE_QUALITY_MASK,
     STRICT_REJECT_MASK,
     EpisodeSlice,
     EpisodeState,
@@ -493,6 +494,67 @@ class TestEpisodeBuilder(unittest.TestCase):
             flags_to_valid_mask([FrameQualityFlag.NONE], reject_mask=ALL_KNOWN_QUALITY_MASK),
             [True],
         )
+
+    # ==========================================
+    # v0.5.2 复审回归测试
+    # ==========================================
+    def test_v052_review_regressions(self):
+        # 1. [P2] F04 零联合有效帧时不得通过准入门槛（即使各单模态达标）
+        disjoint = compute_multimodal_completeness(
+            {"camera": [True, False], "imu": [False, True]},
+            min_modality_completeness=0.5,
+        )
+        self.assertEqual(disjoint.total_frames, 2)
+        self.assertEqual(disjoint.joint_valid_frames, 0)
+        self.assertEqual(disjoint.joint_completeness_rate, 0.0)
+        self.assertEqual(disjoint.failed_modalities, [])
+        self.assertFalse(disjoint.passed_gate)
+
+        # 即便显式传入 0.0 门槛，零联合有效帧也必须拒入
+        disjoint_zero_thr = compute_multimodal_completeness(
+            {"camera": [True, False], "imu": [False, True]},
+            min_modality_completeness=0.0,
+            min_joint_completeness=0.0,
+        )
+        self.assertFalse(disjoint_zero_thr.passed_gate)
+
+        # 2. [P3] F04 极大/极小整数阈值必须统一抛出 ValueError（而非 OverflowError）
+        with self.assertRaises(ValueError):
+            compute_multimodal_completeness({"camera": [True]}, min_joint_completeness=10**400)
+        with self.assertRaises(ValueError):
+            compute_multimodal_completeness({"camera": [True]}, min_modality_completeness=-(10**400))
+        # 合法整数边界 0 与 1 应正常通过校验
+        exact_int_gate = compute_multimodal_completeness(
+            {"camera": [True]}, min_modality_completeness=1, min_joint_completeness=1
+        )
+        self.assertTrue(exact_int_gate.passed_gate)
+
+        # 3. F05 require_source=True 显式来源校验策略
+        self.assertEqual(
+            SOURCE_QUALITY_MASK,
+            FrameQualityFlag.RAW | FrameQualityFlag.INTERPOLATED | FrameQualityFlag.ZOH,
+        )
+        sample_flags = [
+            FrameQualityFlag.NONE,
+            FrameQualityFlag.RAW,
+            FrameQualityFlag.INTERPOLATED,
+            FrameQualityFlag.ZOH,
+            FrameQualityFlag.RAW | FrameQualityFlag.OUTLIER,
+        ]
+        # 默认 require_source=False：保持向后兼容，NONE 视为无缺陷
+        self.assertEqual(
+            flags_to_valid_mask(sample_flags, reject_mask=STRICT_REJECT_MASK),
+            [True, True, True, True, False],
+        )
+        # require_source=True：拒绝未标注来源的 NONE 帧
+        self.assertEqual(
+            flags_to_valid_mask(
+                sample_flags, reject_mask=STRICT_REJECT_MASK, require_source=True
+            ),
+            [False, True, True, True, False],
+        )
+        with self.assertRaises(ValueError):
+            flags_to_valid_mask(sample_flags, require_source=1)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

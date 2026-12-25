@@ -4,6 +4,23 @@
 
 ---
 
+## [v0.5.2] - 2026-12-25
+
+### F04 联合有效帧准入、极大整数阈值校验与 F05 来源显式校验
+- **F04 零联合有效帧拒入** — `python/qa_pipeline/episode_builder.py`
+  - 明确训练准入门槛语义：`compute_multimodal_completeness` 要求 `total_frames > 0` 且 `joint_valid_frames > 0`，杜绝各单模态分别达标但无共同对齐帧（`joint_valid_frames == 0`）时 `passed_gate` 返回 `True`。
+- **F04 极大整数阈值异常类型统一** — `python/qa_pipeline/episode_builder.py`
+  - `_validate_rate_threshold` 在转换 `float` 前先对 `int` 做 `[0, 1]` 范围校验，传入 `10**400` / `-(10**400)` 时统一抛出 `ValueError`（不再抛出 `OverflowError`）。
+- **F05 显式来源校验策略** — `python/qa_pipeline/episode_builder.py`、`python/qa_pipeline/__init__.py`
+  - 导出 `SOURCE_QUALITY_MASK`（`RAW | INTERPOLATED | ZOH`），并为 `flags_to_valid_mask` 增加向后兼容的可选参数 `require_source: bool = False`；启用 `require_source=True` 时拒绝未标注来源的 `FrameQualityFlag.NONE` 帧。
+- **回归测试** — `python/tests/test_episode_builder.py`
+  - 新增 `test_v052_review_regressions`，覆盖互斥模态零联合帧拒入、`10**400` / `-(10**400)` 抛 `ValueError` 及 `require_source=True/False` 行为。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**27/27 测试全部通过**（`0.019s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.29s`）。
+- 执行 `git diff --check`：通过。
+
 ## [v0.5.1] - 2026-12-25
 
 ### F01 / F04 / F05 代码评审修复

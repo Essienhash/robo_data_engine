@@ -39,6 +39,11 @@ class FrameQualityFlag(IntFlag):
     BAD_EXPOSURE = 1 << 7
 
 
+# 合法来源质量位集合（至少包含其一代表来源已确认）
+SOURCE_QUALITY_MASK = (
+    FrameQualityFlag.RAW | FrameQualityFlag.INTERPOLATED | FrameQualityFlag.ZOH
+)
+
 # 所有已定义质量位的合集，用于校验未知位
 ALL_KNOWN_QUALITY_MASK = (
     FrameQualityFlag.RAW
@@ -219,10 +224,13 @@ def _validate_timestamps_ns(timestamps_ns: Sequence[int], expected_len: int) -> 
 def _validate_rate_threshold(value: float, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite float in [0.0, 1.0]")
-    fv = float(value)
-    if not math.isfinite(fv) or fv < 0.0 or fv > 1.0:
+    if isinstance(value, int):
+        if value < 0 or value > 1:
+            raise ValueError(f"{name} must be a finite float in [0.0, 1.0]")
+        return float(value)
+    if not math.isfinite(value) or value < 0.0 or value > 1.0:
         raise ValueError(f"{name} must be a finite float in [0.0, 1.0]")
-    return fv
+    return float(value)
 
 
 def _apply_index_flag(
@@ -304,17 +312,28 @@ def _validate_quality_flag(flag: object, name: str) -> FrameQualityFlag:
 def flags_to_valid_mask(
     flags: Sequence[FrameQualityFlag],
     reject_mask: FrameQualityFlag = FATAL_QUALITY_MASK,
+    require_source: bool = False,
 ) -> List[bool]:
     """Project FrameQualityFlag sequence to a boolean valid mask.
 
-    A frame is valid iff (flag & reject_mask) == FrameQualityFlag.NONE.
+    A frame is valid iff:
+    - (flag & reject_mask) == FrameQualityFlag.NONE, AND
+    - when require_source=True, (flag & SOURCE_QUALITY_MASK) != FrameQualityFlag.NONE
+      (rejects unannotated FrameQualityFlag.NONE frames for strict provenance gating).
     Rejects non-FrameQualityFlag values and any unknown/undefined quality bits.
     """
     validated_reject = _validate_quality_flag(reject_mask, "reject_mask")
+    if not isinstance(require_source, bool):
+        raise ValueError("require_source must be a bool")
     mask: List[bool] = []
     for i, flag in enumerate(flags):
         validated_flag = _validate_quality_flag(flag, f"flags[{i}]")
-        mask.append((validated_flag & validated_reject) == FrameQualityFlag.NONE)
+        no_defect = (validated_flag & validated_reject) == FrameQualityFlag.NONE
+        has_source = (
+            not require_source
+            or (validated_flag & SOURCE_QUALITY_MASK) != FrameQualityFlag.NONE
+        )
+        mask.append(no_defect and has_source)
     return mask
 
 
@@ -545,8 +564,10 @@ def compute_multimodal_completeness(
 ) -> MultimodalCompletenessReport:
     """Compute per-modality and joint-aligned completeness across sensor streams.
 
-    When total_frames == 0, passed_gate is unconditionally False (even if thresholds
-    are None or 0.0) so empty datasets cannot pass training admission gates.
+    Training admission gate (passed_gate) requires:
+    - total_frames > 0 AND joint_valid_frames > 0 (at least one jointly aligned valid frame),
+    - all modalities meet min_modality_completeness (if specified), AND
+    - joint_completeness_rate meets min_joint_completeness (if specified).
     """
     if not modality_masks:
         raise ValueError("modality_masks must contain at least one modality")
@@ -603,6 +624,7 @@ def compute_multimodal_completeness(
 
     passed_gate = (
         total_frames > 0
+        and joint_valid_frames > 0
         and len(failed_modalities) == 0
         and (min_joint_thr is None or joint_rate >= min_joint_thr)
     )
