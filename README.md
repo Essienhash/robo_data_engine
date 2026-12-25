@@ -20,9 +20,10 @@
 - **C02/C03 `LinearClockCalibrator`**（`clock_calibration.hpp`）：基于锚点平移 + 均值中心化的最小二乘线性时钟漂移拟合（输出 `slope`、`drift_ppm`、`rmse_ms`、`max_abs_error_ms`）与高精度时间戳映射 `transform()`。
 - **D01–D05 `TimeSeriesResampler`**（`resampler.hpp`）：线性插值（标量/定长/动态关节数组）、因果零阶保持（ZOH）、四元数最短路径 SLERP（含 NLERP 退化）、最大插值间隔约束（D05）及统一批量重采样（输出 `RAW` / `INTERPOLATED` / `ZOH` / `INVALID_GAP` 质量标签）。
 
-### 4. Python 离线数据质检与异常检测（`python/qa_pipeline/`）
+### 4. Python 离线数据质检与片段构建（`python/qa_pipeline/`）
 - **E01–E03 / E07–E09**（`stats_and_anomaly.py`）：纯 Python 标准库零依赖实现，涵盖均值/方差/标准差、P50/P95/P99 百分位数、中位数、物理范围阈值检测、NaN/Inf 有效性检查、一阶差分与变化率跳跃检测。
 - **E04–E06 / E10–E11 & T09 对比评估**（`stats_and_anomaly.py`）：Z-score、IQR、MAD 三种异常检测与量化对比（召回率、误报率、漏报率、F1），以及滑动均值滤波、EMA 滤波与阶跃相位延迟估算。
+- **F01–F05 有效片段提取与多模态质检**（`episode_builder.py`）：提供逐帧质量位掩码（`FrameQualityFlag`，与 C++ `ResampleQuality` 无缝衔接）、连续缺失区间与硬切断检测（F02）、连续有效片段提取与短缺口桥接/碎片过滤（F01）、多模态与联合完整率准入门槛判定（F04），并预留 F03/F06/F07（Episode 边界与图像模糊/曝光检测）P1 接口。
 
 ## 快速构建与测试
 

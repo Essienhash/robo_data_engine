@@ -1,0 +1,620 @@
+"""Valid segment extraction, multi-modal completeness, and frame quality flags (F01-F07).
+
+Pure Python standard-library implementation with zero third-party dependencies,
+bridging single-frame QA/resampling outputs to embodied-AI training episode building.
+
+Implemented in Phase 5 Step 1 (P0):
+- F05: FrameQualityFlag bitmask, generate_frame_quality_flags, flags_to_valid_mask
+- F02: detect_missing_segments (interior neighbor-span vs boundary intra-segment span)
+- F01: extract_valid_segments (strict split or short-gap bridging with fragment filtering)
+- F04: compute_multimodal_completeness (per-modality & joint alignment completeness gate)
+
+Reserved in Phase 5 Step 1 (P1 stubs for Step 2):
+- F03: EpisodeState, EpisodeSlice, detect_episode_boundaries
+- F06/F07: ImageBlurReport, ImageExposureReport, compute_laplacian_variance, analyze_exposure
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from enum import Enum, IntFlag
+from typing import Dict, List, Mapping, Optional, Sequence
+
+
+# ==========================================
+# F05: 逐帧数据质量标签（IntFlag 位掩码）
+# ==========================================
+class FrameQualityFlag(IntFlag):
+    """Per-frame composable quality bitmask aligned with C++ ResampleQuality."""
+
+    NONE = 0
+    RAW = 1 << 0
+    INTERPOLATED = 1 << 1
+    ZOH = 1 << 2
+    MISSING = 1 << 3
+    OUTLIER = 1 << 4
+    NON_FINITE = 1 << 5
+    BLURRY = 1 << 6
+    BAD_EXPOSURE = 1 << 7
+
+
+# 默认致命缺陷掩码：缺失或非有限值直接判无效
+FATAL_QUALITY_MASK = FrameQualityFlag.MISSING | FrameQualityFlag.NON_FINITE
+
+# 严格训练准入掩码：同时剔除异常值、运动模糊与异常曝光帧
+STRICT_REJECT_MASK = (
+    FrameQualityFlag.MISSING
+    | FrameQualityFlag.NON_FINITE
+    | FrameQualityFlag.OUTLIER
+    | FrameQualityFlag.BLURRY
+    | FrameQualityFlag.BAD_EXPOSURE
+)
+
+_SOURCE_QUALITY_MAP: Dict[str, FrameQualityFlag] = {
+    "RAW": FrameQualityFlag.RAW,
+    "INTERPOLATED": FrameQualityFlag.INTERPOLATED,
+    "ZOH": FrameQualityFlag.ZOH,
+    "INVALID_GAP": FrameQualityFlag.MISSING,
+}
+
+
+# ==========================================
+# F02 / F01 / F04 数据报告结构
+# ==========================================
+@dataclass(frozen=True)
+class MissingSegment:
+    """Contiguous invalid segment [start_idx, end_idx).
+
+    duration_ns semantics:
+    - If timestamps_ns is None: None.
+    - For an interior missing segment (start_idx > 0 and end_idx < total_frames):
+      timestamps_ns[end_idx] - timestamps_ns[start_idx - 1] (true temporal hole
+      between neighboring valid frames).
+    - For a leading (start_idx == 0) or trailing (end_idx == total_frames) segment:
+      timestamps_ns[end_idx - 1] - timestamps_ns[start_idx] (intra-segment span;
+      0 for a single missing frame).
+    """
+
+    start_idx: int
+    end_idx: int
+    frame_count: int
+    duration_ns: Optional[int]
+    is_hard_cut: bool
+
+
+@dataclass(frozen=True)
+class ValidSegment:
+    """Extracted usable segment [start_idx, end_idx).
+
+    Both start_idx and end_idx - 1 are guaranteed to be valid frames.
+    duration_ns is always timestamps_ns[end_idx - 1] - timestamps_ns[start_idx]
+    (0 for a single-frame segment) when timestamps_ns is provided, or None otherwise.
+    Note: this intra-segment duration convention differs intentionally from
+    MissingSegment's interior neighbor-span convention.
+    """
+
+    start_idx: int
+    end_idx: int
+    frame_count: int
+    valid_frame_count: int
+    missing_frame_count: int
+    duration_ns: Optional[int]
+
+
+@dataclass(frozen=True)
+class ModalityCompleteness:
+    modality: str
+    total_frames: int
+    valid_frames: int
+    missing_frames: int
+    completeness_rate: float
+
+
+@dataclass(frozen=True)
+class MultimodalCompletenessReport:
+    total_frames: int
+    modalities: Dict[str, ModalityCompleteness]
+    joint_valid_mask: List[bool]
+    joint_valid_frames: int
+    joint_missing_frames: int
+    joint_completeness_rate: float
+    passed_gate: bool
+    failed_modalities: List[str]
+
+
+# ==========================================
+# P1 预留数据结构（F03 / F06 / F07）
+# ==========================================
+class EpisodeState(Enum):
+    """Task state machine markers for F03 episode boundary detection."""
+
+    IDLE = "IDLE"
+    START = "START"
+    RUNNING = "RUNNING"
+    END = "END"
+    RESET = "RESET"
+
+
+@dataclass(frozen=True)
+class EpisodeSlice:
+    episode_id: int
+    start_idx: int
+    end_idx: int
+    duration_ns: Optional[int]
+    trigger_reason: str
+
+
+@dataclass(frozen=True)
+class ImageBlurReport:
+    laplacian_variance: float
+    is_blurry: bool
+    threshold: float
+
+
+@dataclass(frozen=True)
+class ImageExposureReport:
+    mean_intensity: float
+    dark_pixel_ratio: float
+    bright_pixel_ratio: float
+    is_underexposed: bool
+    is_overexposed: bool
+    is_bad_exposure: bool
+
+
+# ==========================================
+# 内部参数校验辅助
+# ==========================================
+def _require_int(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    return value
+
+
+def _require_non_negative_int(value: object, name: str) -> int:
+    iv = _require_int(value, name)
+    if iv < 0:
+        raise ValueError(f"{name} must be >= 0")
+    return iv
+
+
+def _validate_bool_mask(mask: Sequence[bool], name: str = "valid_mask") -> List[bool]:
+    validated: List[bool] = []
+    for i, item in enumerate(mask):
+        if not isinstance(item, bool):
+            raise ValueError(f"{name}[{i}] must be a bool")
+        validated.append(item)
+    return validated
+
+
+def _validate_timestamps_ns(timestamps_ns: Sequence[int], expected_len: int) -> List[int]:
+    if len(timestamps_ns) != expected_len:
+        raise ValueError(
+            f"timestamps_ns length ({len(timestamps_ns)}) must match sequence length ({expected_len})"
+        )
+    validated: List[int] = []
+    for i, ts in enumerate(timestamps_ns):
+        its = _require_int(ts, f"timestamps_ns[{i}]")
+        if i > 0 and its < validated[i - 1]:
+            raise ValueError(
+                f"timestamps_ns must be non-decreasing (index {i}: {its} < {validated[i - 1]})"
+            )
+        validated.append(its)
+    return validated
+
+
+def _validate_rate_threshold(value: float, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite float in [0.0, 1.0]")
+    fv = float(value)
+    if not math.isfinite(fv) or fv < 0.0 or fv > 1.0:
+        raise ValueError(f"{name} must be a finite float in [0.0, 1.0]")
+    return fv
+
+
+def _apply_index_flag(
+    flags: List[FrameQualityFlag],
+    indices: Optional[Sequence[int]],
+    flag: FrameQualityFlag,
+    name: str,
+) -> None:
+    if indices is None:
+        return
+    n = len(flags)
+    for pos, raw_idx in enumerate(indices):
+        idx = _require_int(raw_idx, f"{name}[{pos}]")
+        if idx < 0 or idx >= n:
+            raise ValueError(f"{name}[{pos}]={idx} out of bounds for [0, {n})")
+        flags[idx] |= flag
+
+
+# ==========================================
+# F05: 逐帧数据质量标签生成与掩码投影
+# ==========================================
+def generate_frame_quality_flags(
+    total_frames: int,
+    source_qualities: Optional[Sequence[str]] = None,
+    missing_indices: Optional[Sequence[int]] = None,
+    outlier_indices: Optional[Sequence[int]] = None,
+    non_finite_indices: Optional[Sequence[int]] = None,
+    blurry_indices: Optional[Sequence[int]] = None,
+    bad_exposure_indices: Optional[Sequence[int]] = None,
+) -> List[FrameQualityFlag]:
+    """Build per-frame FrameQualityFlag bitmasks from resampling and QA outputs.
+
+    Args:
+        total_frames: Total frame count (>= 0).
+        source_qualities: Optional per-frame string labels from C++ ResampleQuality.
+            Allowed values: "RAW", "INTERPOLATED", "ZOH", "INVALID_GAP".
+            "INVALID_GAP" automatically sets FrameQualityFlag.MISSING.
+        missing_indices: Optional 0-based indices of missing frames.
+        outlier_indices: Optional 0-based indices flagged by anomaly/range detectors.
+        non_finite_indices: Optional 0-based indices containing NaN/Inf.
+        blurry_indices: Optional 0-based indices flagged by F06 blur detection.
+        bad_exposure_indices: Optional 0-based indices flagged by F07 exposure detection.
+    """
+    n = _require_non_negative_int(total_frames, "total_frames")
+    flags: List[FrameQualityFlag] = [FrameQualityFlag.NONE] * n
+
+    if source_qualities is not None:
+        if len(source_qualities) != n:
+            raise ValueError(
+                f"source_qualities length ({len(source_qualities)}) must match total_frames ({n})"
+            )
+        for i, q in enumerate(source_qualities):
+            if not isinstance(q, str) or q not in _SOURCE_QUALITY_MAP:
+                raise ValueError(
+                    f"source_qualities[{i}]={q!r} is invalid; "
+                    f"expected one of {sorted(_SOURCE_QUALITY_MAP.keys())}"
+                )
+            flags[i] |= _SOURCE_QUALITY_MAP[q]
+
+    _apply_index_flag(flags, missing_indices, FrameQualityFlag.MISSING, "missing_indices")
+    _apply_index_flag(flags, outlier_indices, FrameQualityFlag.OUTLIER, "outlier_indices")
+    _apply_index_flag(flags, non_finite_indices, FrameQualityFlag.NON_FINITE, "non_finite_indices")
+    _apply_index_flag(flags, blurry_indices, FrameQualityFlag.BLURRY, "blurry_indices")
+    _apply_index_flag(
+        flags, bad_exposure_indices, FrameQualityFlag.BAD_EXPOSURE, "bad_exposure_indices"
+    )
+    return flags
+
+
+def flags_to_valid_mask(
+    flags: Sequence[FrameQualityFlag],
+    reject_mask: FrameQualityFlag = FATAL_QUALITY_MASK,
+) -> List[bool]:
+    """Project FrameQualityFlag sequence to a boolean valid mask.
+
+    A frame is valid iff (flag & reject_mask) == FrameQualityFlag.NONE.
+    """
+    if not isinstance(reject_mask, FrameQualityFlag):
+        raise ValueError("reject_mask must be a FrameQualityFlag")
+    mask: List[bool] = []
+    for i, flag in enumerate(flags):
+        if not isinstance(flag, FrameQualityFlag):
+            raise ValueError(f"flags[{i}] must be a FrameQualityFlag")
+        mask.append((flag & reject_mask) == FrameQualityFlag.NONE)
+    return mask
+
+
+# ==========================================
+# F02: 连续缺失区间检测
+# ==========================================
+def detect_missing_segments(
+    valid_mask: Sequence[bool],
+    timestamps_ns: Optional[Sequence[int]] = None,
+    max_gap_ns: Optional[int] = None,
+    max_gap_frames: Optional[int] = None,
+) -> List[MissingSegment]:
+    """Detect contiguous invalid (False) runs and classify hard-cut breakpoints.
+
+    Duration convention when timestamps_ns is provided:
+    - Interior gap (start_idx > 0 and end_idx < n):
+      duration_ns = timestamps_ns[end_idx] - timestamps_ns[start_idx - 1]
+      (measures the true temporal hole between adjacent valid frames).
+    - Leading (start_idx == 0) or trailing (end_idx == n) gap:
+      duration_ns = timestamps_ns[end_idx - 1] - timestamps_ns[start_idx]
+      (intra-segment span; 0 for a single missing frame).
+
+    A missing segment is marked is_hard_cut=True iff:
+    - (max_gap_ns is not None and duration_ns > max_gap_ns), OR
+    - (max_gap_frames is not None and frame_count > max_gap_frames).
+    """
+    mask = _validate_bool_mask(valid_mask, "valid_mask")
+    n = len(mask)
+
+    ts: Optional[List[int]] = None
+    if timestamps_ns is not None:
+        ts = _validate_timestamps_ns(timestamps_ns, n)
+
+    validated_max_gap_ns: Optional[int] = None
+    if max_gap_ns is not None:
+        validated_max_gap_ns = _require_non_negative_int(max_gap_ns, "max_gap_ns")
+        if ts is None:
+            raise ValueError("timestamps_ns is required when max_gap_ns is specified")
+
+    validated_max_gap_frames: Optional[int] = None
+    if max_gap_frames is not None:
+        validated_max_gap_frames = _require_non_negative_int(max_gap_frames, "max_gap_frames")
+
+    segments: List[MissingSegment] = []
+    i = 0
+    while i < n:
+        if mask[i]:
+            i += 1
+            continue
+        start = i
+        while i < n and not mask[i]:
+            i += 1
+        end = i
+        frame_count = end - start
+
+        duration_ns: Optional[int]
+        if ts is None:
+            duration_ns = None
+        elif start > 0 and end < n:
+            duration_ns = ts[end] - ts[start - 1]
+        else:
+            duration_ns = ts[end - 1] - ts[start]
+
+        exceeds_time = (
+            validated_max_gap_ns is not None
+            and duration_ns is not None
+            and duration_ns > validated_max_gap_ns
+        )
+        exceeds_frames = (
+            validated_max_gap_frames is not None and frame_count > validated_max_gap_frames
+        )
+
+        segments.append(
+            MissingSegment(
+                start_idx=start,
+                end_idx=end,
+                frame_count=frame_count,
+                duration_ns=duration_ns,
+                is_hard_cut=exceeds_time or exceeds_frames,
+            )
+        )
+
+    return segments
+
+
+# ==========================================
+# F01: 连续有效区间提取与碎片过滤
+# ==========================================
+def extract_valid_segments(
+    valid_mask: Sequence[bool],
+    timestamps_ns: Optional[Sequence[int]] = None,
+    max_gap_ns: Optional[int] = None,
+    max_gap_frames: Optional[int] = None,
+    min_frames: int = 1,
+    min_duration_ns: Optional[int] = None,
+    bridge_short_gaps: bool = False,
+) -> List[ValidSegment]:
+    """Extract contiguous usable segments and filter out short fragments.
+
+    Segment duration convention (when timestamps_ns is provided):
+    - duration_ns = timestamps_ns[end_idx - 1] - timestamps_ns[start_idx]
+      (0 for a single-frame segment). Note that this differs from F02's
+      interior missing-segment neighbor-span definition.
+
+    Splitting behavior:
+    - bridge_short_gaps=False (default): split on every invalid frame; every
+      output ValidSegment contains only valid frames (missing_frame_count == 0).
+    - bridge_short_gaps=True: split only on F02 missing segments where
+      is_hard_cut is True, allowing short interior gaps (<= max_gap_ns and
+      <= max_gap_frames) to stay inside the segment while trimming any leading
+      or trailing invalid frames so start_idx and end_idx - 1 are always valid.
+
+    Filtering behavior:
+    - Keeps a segment iff valid_frame_count >= min_frames AND
+      (min_duration_ns is None or duration_ns >= min_duration_ns).
+    """
+    mask = _validate_bool_mask(valid_mask, "valid_mask")
+    n = len(mask)
+
+    ts: Optional[List[int]] = None
+    if timestamps_ns is not None:
+        ts = _validate_timestamps_ns(timestamps_ns, n)
+
+    validated_min_frames = _require_int(min_frames, "min_frames")
+    if validated_min_frames < 1:
+        raise ValueError("min_frames must be >= 1")
+
+    validated_min_duration_ns: Optional[int] = None
+    if min_duration_ns is not None:
+        validated_min_duration_ns = _require_non_negative_int(min_duration_ns, "min_duration_ns")
+        if ts is None:
+            raise ValueError("timestamps_ns is required when min_duration_ns is specified")
+
+    if not isinstance(bridge_short_gaps, bool):
+        raise ValueError("bridge_short_gaps must be a bool")
+
+    # Validate max_gap_* consistently even when bridge_short_gaps is False
+    if max_gap_ns is not None:
+        _require_non_negative_int(max_gap_ns, "max_gap_ns")
+        if ts is None:
+            raise ValueError("timestamps_ns is required when max_gap_ns is specified")
+    if max_gap_frames is not None:
+        _require_non_negative_int(max_gap_frames, "max_gap_frames")
+
+    if n == 0:
+        return []
+
+    raw_chunks: List[tuple[int, int]] = []
+    if not bridge_short_gaps:
+        i = 0
+        while i < n:
+            if not mask[i]:
+                i += 1
+                continue
+            start = i
+            while i < n and mask[i]:
+                i += 1
+            raw_chunks.append((start, i))
+    else:
+        missing_segs = detect_missing_segments(
+            mask,
+            timestamps_ns=ts,
+            max_gap_ns=max_gap_ns,
+            max_gap_frames=max_gap_frames,
+        )
+        hard_cuts = [seg for seg in missing_segs if seg.is_hard_cut]
+        cursor = 0
+        for cut in hard_cuts:
+            if cursor < cut.start_idx:
+                raw_chunks.append((cursor, cut.start_idx))
+            cursor = cut.end_idx
+        if cursor < n:
+            raw_chunks.append((cursor, n))
+
+    results: List[ValidSegment] = []
+    for chunk_start, chunk_end in raw_chunks:
+        s = chunk_start
+        e = chunk_end
+        while s < e and not mask[s]:
+            s += 1
+        while e > s and not mask[e - 1]:
+            e -= 1
+        if s >= e:
+            continue
+
+        frame_count = e - s
+        valid_count = sum(1 for idx in range(s, e) if mask[idx])
+        missing_count = frame_count - valid_count
+        duration_ns = (ts[e - 1] - ts[s]) if ts is not None else None
+
+        if valid_count < validated_min_frames:
+            continue
+        if (
+            validated_min_duration_ns is not None
+            and duration_ns is not None
+            and duration_ns < validated_min_duration_ns
+        ):
+            continue
+
+        results.append(
+            ValidSegment(
+                start_idx=s,
+                end_idx=e,
+                frame_count=frame_count,
+                valid_frame_count=valid_count,
+                missing_frame_count=missing_count,
+                duration_ns=duration_ns,
+            )
+        )
+
+    return results
+
+
+# ==========================================
+# F04: 多模态数据完整率计算与准入门槛判定
+# ==========================================
+def compute_multimodal_completeness(
+    modality_masks: Mapping[str, Sequence[bool]],
+    min_modality_completeness: Optional[float] = None,
+    min_joint_completeness: Optional[float] = None,
+) -> MultimodalCompletenessReport:
+    """Compute per-modality and joint-aligned completeness across sensor streams."""
+    if not modality_masks:
+        raise ValueError("modality_masks must contain at least one modality")
+
+    min_mod_thr: Optional[float] = None
+    if min_modality_completeness is not None:
+        min_mod_thr = _validate_rate_threshold(
+            min_modality_completeness, "min_modality_completeness"
+        )
+
+    min_joint_thr: Optional[float] = None
+    if min_joint_completeness is not None:
+        min_joint_thr = _validate_rate_threshold(
+            min_joint_completeness, "min_joint_completeness"
+        )
+
+    validated_masks: Dict[str, List[bool]] = {}
+    expected_len: Optional[int] = None
+    for name, raw_mask in modality_masks.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("modality names must be non-empty strings")
+        mask = _validate_bool_mask(raw_mask, f"modality_masks[{name!r}]")
+        if expected_len is None:
+            expected_len = len(mask)
+        elif len(mask) != expected_len:
+            raise ValueError(
+                f"modality {name!r} length ({len(mask)}) does not match expected length ({expected_len})"
+            )
+        validated_masks[name] = mask
+
+    total_frames = expected_len if expected_len is not None else 0
+    modality_reports: Dict[str, ModalityCompleteness] = {}
+    failed_modalities: List[str] = []
+
+    for name, mask in validated_masks.items():
+        valid_count = sum(1 for v in mask if v)
+        missing_count = total_frames - valid_count
+        rate = (valid_count / total_frames) if total_frames > 0 else 0.0
+        modality_reports[name] = ModalityCompleteness(
+            modality=name,
+            total_frames=total_frames,
+            valid_frames=valid_count,
+            missing_frames=missing_count,
+            completeness_rate=rate,
+        )
+        if min_mod_thr is not None and rate < min_mod_thr:
+            failed_modalities.append(name)
+
+    mask_list = list(validated_masks.values())
+    joint_valid_mask = [all(m[i] for m in mask_list) for i in range(total_frames)]
+    joint_valid_frames = sum(1 for v in joint_valid_mask if v)
+    joint_missing_frames = total_frames - joint_valid_frames
+    joint_rate = (joint_valid_frames / total_frames) if total_frames > 0 else 0.0
+
+    passed_gate = len(failed_modalities) == 0 and (
+        min_joint_thr is None or joint_rate >= min_joint_thr
+    )
+
+    return MultimodalCompletenessReport(
+        total_frames=total_frames,
+        modalities=modality_reports,
+        joint_valid_mask=joint_valid_mask,
+        joint_valid_frames=joint_valid_frames,
+        joint_missing_frames=joint_missing_frames,
+        joint_completeness_rate=joint_rate,
+        passed_gate=passed_gate,
+        failed_modalities=failed_modalities,
+    )
+
+
+# ==========================================
+# P1 预留接口占位（Phase 5 Step 2 实现）
+# ==========================================
+def detect_episode_boundaries(
+    timestamps_ns: Sequence[int],
+    state_signals: Optional[Sequence[EpisodeState]] = None,
+    joint_velocities: Optional[Sequence[Sequence[float]]] = None,
+    idle_velocity_threshold: float = 1e-2,
+    min_episode_frames: int = 1,
+) -> List[EpisodeSlice]:
+    """F03 (P1 stub): Segment independent episodes via state machine or motion quiescence."""
+    raise NotImplementedError("F03 detect_episode_boundaries is reserved for Phase 5 Step 2")
+
+
+def compute_laplacian_variance(
+    gray_image: Sequence[Sequence[float]],
+    blur_threshold: float = 100.0,
+) -> ImageBlurReport:
+    """F06 (P1 stub): Estimate motion blur via 2D discrete Laplacian variance."""
+    raise NotImplementedError("F06 compute_laplacian_variance is reserved for Phase 5 Step 2")
+
+
+def analyze_exposure(
+    gray_image: Sequence[Sequence[float]],
+    dark_pixel_threshold: float = 15.0,
+    bright_pixel_threshold: float = 240.0,
+    max_dark_ratio: float = 0.5,
+    max_bright_ratio: float = 0.5,
+    min_mean_intensity: float = 25.0,
+    max_mean_intensity: float = 230.0,
+) -> ImageExposureReport:
+    """F07 (P1 stub): Detect under/over-exposure from grayscale histogram & mean intensity."""
+    raise NotImplementedError("F07 analyze_exposure is reserved for Phase 5 Step 2")

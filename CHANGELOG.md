@@ -4,6 +4,25 @@
 
 ---
 
+## [v0.5.0] - 2026-12-25
+
+### 第五阶段 Step 1：有效数据片段提取与多模态质量评估（F01–F05 P0 实现 + F03/F06/F07 P1 预留）
+- **新增模块** — `python/qa_pipeline/episode_builder.py`、`python/qa_pipeline/__init__.py`
+  - **F05 逐帧数据质量标签**：定义可组合位掩码 `FrameQualityFlag(IntFlag)`（`RAW` / `INTERPOLATED` / `ZOH` / `MISSING` / `OUTLIER` / `NON_FINITE` / `BLURRY` / `BAD_EXPOSURE`）与预置掩码 `FATAL_QUALITY_MASK` / `STRICT_REJECT_MASK`；实现 `generate_frame_quality_flags`（严格校验 C++ `ResampleQuality` 映射，未知值抛 `ValueError`，`INVALID_GAP` 自动叠加 `MISSING`）与 `flags_to_valid_mask`。
+  - **F02 连续缺失区间检测**：实现 `detect_missing_segments` 与 `MissingSegment`，按物理采集语义区分中间缺失段（邻帧跨度 `ts[end_idx] - ts[start_idx - 1]`）与首尾边界缺失段（段内跨度 `ts[end_idx - 1] - ts[start_idx]`），支持 `max_gap_ns` / `max_gap_frames` 严格大于阈值触发 `is_hard_cut`。
+  - **F01 连续有效区间提取**：实现 `extract_valid_segments` 与 `ValidSegment`（段内时长统一定义为 `ts[end_idx - 1] - ts[start_idx]`），支持严格切分与 `bridge_short_gaps=True` 仅在 F02 硬切断处切分（自动裁剪段首尾无效帧），并提供 `min_frames` / `min_duration_ns` 碎片过滤。
+  - **F04 多模态完整率计算**：实现 `compute_multimodal_completeness`、`ModalityCompleteness` 与 `MultimodalCompletenessReport`，输出各模态及联合对齐完整率、准入门槛 `passed_gate` 与 `failed_modalities`。
+  - **P1 预留接口（F03 / F06 / F07）**：预留 `EpisodeState`、`EpisodeSlice`、`ImageBlurReport`、`ImageExposureReport` 数据结构及 `detect_episode_boundaries`、`compute_laplacian_variance`、`analyze_exposure` 函数签名占位。
+- **单元测试** — `python/tests/test_episode_builder.py`
+  - 新增 12 组单元测试，覆盖 F05 映射与位掩码校验、F02 中间邻帧跨度与首尾退化/阈值边界、F01 严格/桥接切分与碎片过滤、F04 五模态准入门槛、Phase 4（E06/E07/E08）+ Phase 5（F05/F04/F02/F01）端到端闭环以及 P1 占位接口验证。
+- **文档同步** — `README.md`
+  - 补充第 4 节 `episode_builder.py`（F01–F05 及 P1 预留接口）说明。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**25/25 测试全部通过**（`0.018s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.27s`）。
+- 执行 `git diff --check`：通过。
+
 ## [v0.4.6] - 2026-12-25
 
 ### E04 Z-score 分数开方前下溢修复
