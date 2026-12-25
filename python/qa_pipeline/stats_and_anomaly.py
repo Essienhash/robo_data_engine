@@ -116,30 +116,6 @@ def _fraction_to_float(x: Fraction) -> float:
         return math.inf if x > 0 else -math.inf
 
 
-def _abs_diff_frexp(a: float, b: float) -> tuple[float, int]:
-    """Return (mantissa, exp) such that |a - b| == mantissa * 2**exp without float64 overflow."""
-    if a == b:
-        return 0.0, 0
-    diff = a - b
-    if math.isfinite(diff):
-        return math.frexp(abs(diff))
-    # Overflow only occurs when a and b have opposite signs and large magnitude (>= 2**970),
-    # so halving both via ldexp is bit-exact and guaranteed finite.
-    half_diff = abs(math.ldexp(a, -1) - math.ldexp(b, -1))
-    m, e = math.frexp(half_diff)
-    return m, e + 1
-
-
-def _safe_ldexp(mantissa: float, exp: int) -> float:
-    """Compute mantissa * 2**exp, saturating overflow to +/-inf."""
-    if mantissa == 0.0:
-        return 0.0
-    try:
-        return math.ldexp(mantissa, exp)
-    except OverflowError:
-        return math.inf if mantissa > 0.0 else -math.inf
-
-
 def _anchored_scaled_deviations(finite: Sequence[float]) -> tuple[List[float], float, float]:
     """Center finite values around finite[0] (when non-overflowing) and scale to [-1, 1].
 
@@ -396,29 +372,39 @@ def detect_anomalies_zscore(
     if not math.isfinite(threshold) or threshold <= 0.0:
         raise ValueError("threshold must be positive")
 
-    finite = [float(v) for v in values if math.isfinite(float(v))]
-    if not finite:
+    units = [_float_to_units(float(v)) for v in values if math.isfinite(float(v))]
+    if not units:
         return AnomalyDetectionResult("zscore", [], [math.nan] * len(values), threshold)
 
-    scaled, mean_s, scale = _anchored_scaled_deviations(finite)
-    if scale == 0.0:
-        scores = [0.0 if math.isfinite(float(v)) else math.nan for v in values]
-        return AnomalyDetectionResult("zscore", [], scores, threshold)
+    n = len(units)
+    s = sum(units)
+    v_sum = n * sum(u * u for u in units) - s * s
 
-    std_s = math.sqrt(math.fsum((x - mean_s) ** 2 for x in scaled) / len(scaled))
+    t_exact = Fraction.from_float(threshold)
+    lhs_scale = t_exact.denominator * t_exact.denominator
+    rhs = t_exact.numerator * t_exact.numerator * v_sum
 
     scores: List[float] = []
     anomalies: List[int] = []
     finite_idx = 0
-    for i, v in enumerate(values):
-        fv = float(v)
+    for i, raw in enumerate(values):
+        fv = float(raw)
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
-        score = abs(scaled[finite_idx] - mean_s) / std_s if std_s > 0.0 else 0.0
+
+        if v_sum == 0:
+            score = 0.0
+            is_anomaly = False
+        else:
+            d = n * units[finite_idx] - s
+            d_sq = d * d
+            score = math.sqrt(_int_ratio_to_float(d_sq, v_sum))
+            is_anomaly = d_sq * lhs_scale > rhs
+
         finite_idx += 1
         scores.append(score)
-        if score > threshold:
+        if is_anomaly:
             anomalies.append(i)
 
     return AnomalyDetectionResult("zscore", anomalies, scores, threshold)

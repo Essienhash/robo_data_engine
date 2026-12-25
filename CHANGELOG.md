@@ -4,6 +4,22 @@
 
 ---
 
+## [v0.4.5] - 2026-12-25
+
+### E04 Z-score 精确整数分类与废弃辅助函数清理
+- **E04 `detect_anomalies_zscore` 精确整数单元分类** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 复用 `_float_to_units` 与 `_int_ratio_to_float`，以整数形式计算 $S = \sum u_i$、$V = n \sum u_i^2 - S^2$ 与 $d_i = n u_i - S$，并用交叉乘法 $d_i^2 q^2 > p^2 V$ 完成严格无舍入误差分类（`scores` 继续输出浮点近似值，非有限样本保持原索引并返回 `NaN` 分数）。
+- **清理废弃辅助函数** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 确认全仓库无调用后删除 `_abs_diff_frexp` 与 `_safe_ldexp`，保留仍由 E01 使用的 `_anchored_scaled_deviations`。
+- **回归测试与性能验证** — `python/tests/test_stats_and_anomaly.py`
+  - 新增 `test_v045_e04_exact_integer_zscore_and_permutation_invariance`，覆盖整数阈值边界、恒定序列、相邻浮点数、次正规数、极端跨度、非有限值、40 组 `Fraction` 随机对拍及排列不变性。
+  - 实测性能（macOS Python 3.15）：$N=10^3$ `3.90 ms`（`3.90 us/sample`）、$N=10^4$ `36.14 ms`（`3.61 us/sample`）、$N=10^5$ `379.14 ms`（`3.79 us/sample`）。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**13/13 测试全部通过**（`0.018s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.32s`）。
+- 执行 `git diff --check`：通过，无格式问题。
+
 ## [v0.4.4] - 2026-12-25
 
 ### E05/E06 精确整数单元判定与 E11 精确舍入/阶跃比较

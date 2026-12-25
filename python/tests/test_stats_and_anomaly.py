@@ -449,6 +449,73 @@ class TestAnomalyDetectionAndFiltering(unittest.TestCase):
             ]
             self.assertEqual(detect_anomalies_mad(sample, threshold=t_val).anomaly_indices, exp_mad)
 
+    def test_v045_e04_exact_integer_zscore_and_permutation_invariance(self):
+        a = 1.0
+        b = math.nextafter(a, 2.0)
+        s = math.nextafter(0.0, 1.0)
+
+        # 1. Integer threshold boundary: [3, 0, -3, -1, -1, 2], threshold=1 -> [0, 2]
+        res_int = detect_anomalies_zscore([3, 0, -3, -1, -1, 2], threshold=1.0)
+        self.assertEqual(res_int.anomaly_indices, [0, 2])
+
+        # 2. Constant sequence -> no anomalies, all scores 0.0
+        res_const = detect_anomalies_zscore([5, 5, 5], threshold=1.0)
+        self.assertEqual(res_const.anomaly_indices, [])
+        self.assertEqual(res_const.scores, [0.0, 0.0, 0.0])
+
+        # 3. Adjacent floats [a, a, nextafter(a, 2.0)]
+        res_adj = detect_anomalies_zscore([a, a, b], threshold=1.2)
+        self.assertEqual(res_adj.anomaly_indices, [2])
+        self.assertTrue(math.isclose(res_adj.scores[0], math.sqrt(0.5), rel_tol=1e-12, abs_tol=0.0))
+        self.assertTrue(math.isclose(res_adj.scores[2], math.sqrt(2.0), rel_tol=1e-12, abs_tol=0.0))
+
+        # 4. Subnormal [0, 5e-324], threshold=1 -> no anomalies (exact z = 1.0)
+        res_sub = detect_anomalies_zscore([0.0, s], threshold=1.0)
+        self.assertEqual(res_sub.anomaly_indices, [])
+        self.assertTrue(math.isclose(res_sub.scores[0], 1.0, rel_tol=1e-12, abs_tol=0.0))
+        self.assertTrue(math.isclose(res_sub.scores[1], 1.0, rel_tol=1e-12, abs_tol=0.0))
+
+        # 5. Extreme span [-1e308, 1e308], threshold=1 -> no anomalies (exact z = 1.0)
+        res_ext = detect_anomalies_zscore([-1e308, 1e308], threshold=1.0)
+        self.assertEqual(res_ext.anomaly_indices, [])
+        self.assertTrue(math.isclose(res_ext.scores[0], 1.0, rel_tol=1e-12, abs_tol=0.0))
+        self.assertTrue(math.isclose(res_ext.scores[1], 1.0, rel_tol=1e-12, abs_tol=0.0))
+
+        # 6. Non-finite values preserve original indices and NaN scores
+        res_nf = detect_anomalies_zscore([0.0, math.nan, 2.0, math.inf], threshold=0.5)
+        self.assertEqual(res_nf.anomaly_indices, [0, 2])
+        self.assertTrue(math.isnan(res_nf.scores[1]) and math.isnan(res_nf.scores[3]))
+
+        # 7. Randomized cross-check against Fraction oracle + permutation invariance
+        rng = random.Random(20260405)
+        for _ in range(40):
+            base = rng.choice([0.0, 1.0, -1e100, 1e200, s])
+            step = math.ulp(base) if base != 0.0 else s
+            sample = [base + rng.randint(-4, 4) * step for _ in range(rng.randint(3, 16))]
+            if rng.random() < 0.3:
+                sample.append(base + 15 * step)
+            threshold = rng.choice([0.5, 1.0, 1.5, 2.0, 3.0])
+
+            fracs = [Fraction.from_float(x) for x in sample]
+            n = len(fracs)
+            mean_f = sum(fracs) / n
+            var_f = sum((xf - mean_f) ** 2 for xf in fracs) / n
+            t_sq = Fraction.from_float(threshold) ** 2
+            expected = [
+                idx for idx, xf in enumerate(fracs)
+                if var_f > 0 and (xf - mean_f) ** 2 > t_sq * var_f
+            ]
+            actual = detect_anomalies_zscore(sample, threshold=threshold).anomaly_indices
+            self.assertEqual(actual, expected)
+
+            # Permutation invariance: shuffling must preserve per-item classification
+            indexed = list(enumerate(sample))
+            rng.shuffle(indexed)
+            perm_vals = [x for _, x in indexed]
+            perm_res = detect_anomalies_zscore(perm_vals, threshold=threshold)
+            mapped_back = sorted(indexed[p_idx][0] for p_idx in perm_res.anomaly_indices)
+            self.assertEqual(mapped_back, actual)
+
 
 if __name__ == "__main__":
     unittest.main()
