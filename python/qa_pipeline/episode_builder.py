@@ -3,23 +3,24 @@
 Pure Python standard-library implementation with zero third-party dependencies,
 bridging single-frame QA/resampling outputs to embodied-AI training episode building.
 
-Implemented in Phase 5 Step 1 (P0):
+Implemented in Phase 5:
 - F05: FrameQualityFlag bitmask, generate_frame_quality_flags, flags_to_valid_mask
 - F02: detect_missing_segments (interior neighbor-span vs boundary intra-segment span)
 - F01: extract_valid_segments (strict split or short-gap bridging with fragment filtering)
 - F04: compute_multimodal_completeness (per-modality & joint alignment completeness gate)
 
-Reserved in Phase 5 Step 1 (P1 stubs for Step 2):
-- F03: EpisodeState, EpisodeSlice, detect_episode_boundaries
-- F06/F07: ImageBlurReport, ImageExposureReport, compute_laplacian_variance, analyze_exposure
+- F03: state-machine or joint-velocity episode boundaries
+- F06/F07: Laplacian blur and grayscale exposure analysis
 """
 
 from __future__ import annotations
 
 import math
+import statistics
 from collections.abc import Mapping as MappingABC, Sequence as SequenceABC
 from dataclasses import dataclass, field
 from enum import Enum, IntFlag
+from fractions import Fraction
 from typing import Dict, List, Mapping, Optional, Sequence
 
 
@@ -150,7 +151,7 @@ class MultimodalCompletenessReport:
 
 
 # ==========================================
-# P1 预留数据结构（F03 / F06 / F07）
+# F03 / F06 / F07 数据结构
 # ==========================================
 class EpisodeState(Enum):
     """Task state machine markers for F03 episode boundary detection."""
@@ -735,7 +736,75 @@ def compute_multimodal_completeness(
 
 
 # ==========================================
-# P1 预留接口占位（Phase 5 Step 2 实现）
+# F03 / F06 / F07 输入校验
+# ==========================================
+def _finite_float(value: object, name: str) -> float:
+    if isinstance(value, (bool, Enum)) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        result = float(value)
+    except OverflowError:
+        raise ValueError(f"{name} must be a finite number") from None
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be a finite number")
+    return result
+
+
+def _non_negative_float(value: object, name: str) -> float:
+    result = _finite_float(value, name)
+    if result < 0.0:
+        raise ValueError(f"{name} must be >= 0")
+    return result
+
+
+def _validate_gray_image(
+    gray_image: Sequence[Sequence[float]], min_rows: int, min_cols: int
+) -> List[List[float]]:
+    rows = _require_sequence(gray_image, "gray_image")
+    if len(rows) < min_rows:
+        raise ValueError(f"gray_image must have at least {min_rows} rows")
+    image: List[List[float]] = []
+    width: Optional[int] = None
+    for r, row in enumerate(rows):
+        pixels = _require_sequence(row, f"gray_image[{r}]")
+        if width is None:
+            width = len(pixels)
+            if width < min_cols:
+                raise ValueError(f"gray_image must have at least {min_cols} columns")
+        elif len(pixels) != width:
+            raise ValueError(f"gray_image[{r}] must have {width} columns")
+        image.append([
+            _finite_float(pixel, f"gray_image[{r}][{c}]")
+            for c, pixel in enumerate(pixels)
+        ])
+    return image
+
+
+def _validate_joint_velocities(
+    joint_velocities: Sequence[Sequence[float]], n: int
+) -> List[List[float]]:
+    frames = _require_sequence(joint_velocities, "joint_velocities")
+    if len(frames) != n:
+        raise ValueError("joint_velocities length must match timestamps_ns")
+    result: List[List[float]] = []
+    width: Optional[int] = None
+    for i, frame in enumerate(frames):
+        joints = _require_sequence(frame, f"joint_velocities[{i}]")
+        if not joints:
+            raise ValueError(f"joint_velocities[{i}] must be non-empty")
+        if width is None:
+            width = len(joints)
+        elif len(joints) != width:
+            raise ValueError(f"joint_velocities[{i}] has inconsistent joint dimension")
+        result.append([
+            _finite_float(v, f"joint_velocities[{i}][{j}]")
+            for j, v in enumerate(joints)
+        ])
+    return result
+
+
+# ==========================================
+# F03: 状态机 / 关节速度驱动的 Episode 边界
 # ==========================================
 def detect_episode_boundaries(
     timestamps_ns: Sequence[int],
@@ -743,19 +812,202 @@ def detect_episode_boundaries(
     joint_velocities: Optional[Sequence[Sequence[float]]] = None,
     idle_velocity_threshold: float = 1e-2,
     min_episode_frames: int = 1,
+    min_idle_frames: int = 1,
+    trim_trailing_idle: bool = False,
 ) -> List[EpisodeSlice]:
-    """F03 (P1 stub): Segment independent episodes via state machine or motion quiescence."""
-    raise NotImplementedError("F03 detect_episode_boundaries is reserved for Phase 5 Step 2")
+    """Extract half-open episode slices using states or joint velocities.
+
+    States take precedence when both inputs are supplied. State-driven slices
+    retain terminal frames unless trailing idle trimming is explicitly enabled.
+    Velocity-driven slices always exclude the idle run that closes them, and
+    trim an unfinished trailing idle run at end of stream. Numeric velocity
+    inputs and idle_velocity_threshold are evaluated in IEEE 754 float64.
+    """
+    timestamps = _require_sequence(timestamps_ns, "timestamps_ns")
+    ts = _validate_timestamps_ns(timestamps_ns, len(timestamps))
+    n = len(ts)
+    if state_signals is None and joint_velocities is None:
+        raise ValueError("state_signals or joint_velocities must be provided")
+    threshold = _non_negative_float(idle_velocity_threshold, "idle_velocity_threshold")
+    min_frames = _require_int(min_episode_frames, "min_episode_frames")
+    min_idle = _require_int(min_idle_frames, "min_idle_frames")
+    if min_frames < 1 or min_idle < 1:
+        raise ValueError("min_episode_frames and min_idle_frames must be >= 1")
+    if not isinstance(trim_trailing_idle, bool):
+        raise ValueError("trim_trailing_idle must be a bool")
+
+    states: Optional[List[EpisodeState]] = None
+    if state_signals is not None:
+        seq = _require_sequence(state_signals, "state_signals")
+        if len(seq) != n:
+            raise ValueError("state_signals length must match timestamps_ns")
+        states = []
+        for i, state in enumerate(seq):
+            if not isinstance(state, EpisodeState):
+                raise ValueError(f"state_signals[{i}] must be an EpisodeState")
+            states.append(state)
+
+    velocities = (
+        _validate_joint_velocities(joint_velocities, n)
+        if joint_velocities is not None else None
+    )
+    idle = (
+        [all(abs(v) <= threshold for v in frame) for frame in velocities]
+        if velocities is not None else None
+    )
+    episodes: List[EpisodeSlice] = []
+
+    def close(start: int, end: int, reason: str, trim: bool = False) -> None:
+        if trim and idle is not None:
+            while end > start and idle[end - 1]:
+                end -= 1
+        if end - start >= min_frames:
+            episodes.append(EpisodeSlice(
+                episode_id=len(episodes), start_idx=start, end_idx=end,
+                duration_ns=ts[end - 1] - ts[start], trigger_reason=reason,
+            ))
+
+    active_start: Optional[int] = None
+    if states is not None:
+        for i, state in enumerate(states):
+            if state is EpisodeState.START:
+                if active_start is not None:
+                    close(active_start, i, "next_start", trim_trailing_idle)
+                active_start = i
+            elif state is EpisodeState.RUNNING:
+                if active_start is None:
+                    active_start = i
+            elif state in (EpisodeState.END, EpisodeState.RESET):
+                if active_start is not None:
+                    reason = "state_end" if state is EpisodeState.END else "state_reset"
+                    close(active_start, i + 1, reason, trim_trailing_idle)
+                    active_start = None
+            elif state is EpisodeState.IDLE and active_start is not None:
+                close(active_start, i, "state_idle", trim_trailing_idle)
+                active_start = None
+        if active_start is not None:
+            close(active_start, n, "end_of_stream", trim_trailing_idle)
+    else:
+        assert idle is not None
+        idle_start: Optional[int] = None
+        for i, is_idle in enumerate(idle):
+            if not is_idle:
+                if active_start is None:
+                    active_start = i
+                idle_start = None
+            elif active_start is not None:
+                if idle_start is None:
+                    idle_start = i
+                if i - idle_start + 1 >= min_idle:
+                    close(active_start, idle_start, "velocity_idle")
+                    active_start = None
+                    idle_start = None
+        if active_start is not None:
+            close(active_start, idle_start if idle_start is not None else n, "end_of_stream")
+    return episodes
+
+
+# ==========================================
+# F06: 内部像素的 4 邻域 Laplacian 总体方差
+# ==========================================
+def _exact_laplacian_pvariance(image: Sequence[Sequence[float]]) -> Fraction:
+    """Compute exact population variance of the 4-neighbor Laplacian on interior pixels."""
+    exact = [[Fraction.from_float(v) for v in row] for row in image]
+    responses = [
+        exact[r - 1][c] + exact[r + 1][c] + exact[r][c - 1] + exact[r][c + 1]
+        - 4 * exact[r][c]
+        for r in range(1, len(exact) - 1)
+        for c in range(1, len(exact[0]) - 1)
+    ]
+    return statistics.pvariance(responses)
 
 
 def compute_laplacian_variance(
     gray_image: Sequence[Sequence[float]],
     blur_threshold: float = 100.0,
 ) -> ImageBlurReport:
-    """F06 (P1 stub): Estimate motion blur via 2D discrete Laplacian variance."""
-    raise NotImplementedError("F06 compute_laplacian_variance is reserved for Phase 5 Step 2")
+    """Compute population variance of the 4-neighbor Laplacian on interior pixels.
+
+    Pixel values and blur_threshold are evaluated as finite IEEE 754 float64
+    numbers. Near-threshold, overflowing, or underflowing cases fall back to
+    exact rational comparison. If the variance itself exceeds the float range,
+    raise OverflowError.
+    """
+    threshold = _non_negative_float(blur_threshold, "blur_threshold")
+    image = _validate_gray_image(gray_image, min_rows=3, min_cols=3)
+
+    def laplacian_terms(r: int, c: int) -> tuple[float, ...]:
+        center = -image[r][c]
+        return (image[r - 1][c], image[r + 1][c], image[r][c - 1], image[r][c + 1],
+                center, center, center, center)
+
+    need_exact = False
+    variance = 0.0
+    scale = 0.0
+    try:
+        # Center in the convolution sum itself so a large common response cannot
+        # round away small differences before the variance is computed.
+        negative_anchor = tuple(-v for v in laplacian_terms(1, 1))
+        diffs = [
+            math.fsum(laplacian_terms(r, c) + negative_anchor)
+            for r in range(1, len(image) - 1)
+            for c in range(1, len(image[0]) - 1)
+        ]
+        if not all(math.isfinite(v) for v in diffs):
+            raise OverflowError
+        scale = max(abs(v) for v in diffs)
+        if scale == 0.0:
+            variance = 0.0
+        elif 1e-140 <= scale <= 1e140:
+            # Direct centered variance avoids sqrt-then-square rounding error.
+            mean_d = math.fsum(diffs) / len(diffs)
+            variance = math.fsum((v - mean_d) ** 2 for v in diffs) / len(diffs)
+            if not math.isfinite(variance):
+                raise OverflowError
+        else:
+            scaled = [v / scale for v in diffs]
+            mean_scaled = math.fsum(scaled) / len(scaled)
+            deviations = [v - mean_scaled for v in scaled]
+            max_dev = max(abs(v) for v in deviations)
+            if max_dev == 0.0:
+                variance = 0.0
+            else:
+                scaled_var = (
+                    math.fsum((v / max_dev) ** 2 for v in deviations) / len(deviations)
+                )
+                factor = max_dev * scale
+                sq = factor * factor
+                variance = scaled_var * sq
+                if not (math.isfinite(factor) and math.isfinite(sq) and math.isfinite(variance)):
+                    raise OverflowError
+    except OverflowError:
+        need_exact = True
+
+    if (
+        need_exact
+        or (
+            scale > 0.0
+            and (
+                math.isclose(variance, threshold, rel_tol=1e-11, abs_tol=1e-300)
+                or (variance == 0.0 and threshold <= 1e-300)
+            )
+        )
+    ):
+        exact_var = _exact_laplacian_pvariance(image)
+        is_blurry = exact_var < Fraction.from_float(threshold)
+        try:
+            variance = float(exact_var)
+        except OverflowError:
+            raise OverflowError("Laplacian variance exceeds the float range") from None
+    else:
+        is_blurry = variance < threshold
+
+    return ImageBlurReport(variance, is_blurry, threshold)
 
 
+# ==========================================
+# F07: 灰度曝光质量分析
+# ==========================================
 def analyze_exposure(
     gray_image: Sequence[Sequence[float]],
     dark_pixel_threshold: float = 15.0,
@@ -765,5 +1017,51 @@ def analyze_exposure(
     min_mean_intensity: float = 25.0,
     max_mean_intensity: float = 230.0,
 ) -> ImageExposureReport:
-    """F07 (P1 stub): Detect under/over-exposure from grayscale histogram & mean intensity."""
-    raise NotImplementedError("F07 analyze_exposure is reserved for Phase 5 Step 2")
+    """Analyze finite IEEE 754 float64 grayscale pixels using inclusive pixel thresholds.
+
+    Constant images short-circuit to exact pixel mean; overflowing or
+    near-threshold means fall back to exact rational sum comparison.
+    """
+    dark = _non_negative_float(dark_pixel_threshold, "dark_pixel_threshold")
+    bright = _non_negative_float(bright_pixel_threshold, "bright_pixel_threshold")
+    if dark >= bright:
+        raise ValueError("dark_pixel_threshold must be less than bright_pixel_threshold")
+    max_dark = _validate_rate_threshold(max_dark_ratio, "max_dark_ratio")
+    max_bright = _validate_rate_threshold(max_bright_ratio, "max_bright_ratio")
+    min_mean = _non_negative_float(min_mean_intensity, "min_mean_intensity")
+    max_mean = _non_negative_float(max_mean_intensity, "max_mean_intensity")
+    if min_mean > max_mean:
+        raise ValueError("min_mean_intensity must be <= max_mean_intensity")
+    image = _validate_gray_image(gray_image, min_rows=1, min_cols=1)
+    pixels = [v for row in image for v in row]
+    n = len(pixels)
+    min_p = min(pixels)
+    max_p = max(pixels)
+    if min_p == max_p:
+        mean = min_p
+        under_mean = mean < min_mean
+        over_mean = mean > max_mean
+    else:
+        need_exact = False
+        try:
+            mean = math.fsum(pixels) / n
+        except OverflowError:
+            need_exact = True
+            mean = 0.0
+        if (
+            need_exact
+            or math.isclose(mean, min_mean, rel_tol=1e-11, abs_tol=1e-300)
+            or math.isclose(mean, max_mean, rel_tol=1e-11, abs_tol=1e-300)
+        ):
+            exact_sum = sum((Fraction.from_float(v) for v in pixels), Fraction(0))
+            mean = float(exact_sum / n)
+            under_mean = exact_sum < n * Fraction.from_float(min_mean)
+            over_mean = exact_sum > n * Fraction.from_float(max_mean)
+        else:
+            under_mean = mean < min_mean
+            over_mean = mean > max_mean
+    dark_ratio = sum(v <= dark for v in pixels) / n
+    bright_ratio = sum(v >= bright for v in pixels) / n
+    under = under_mean or dark_ratio > max_dark
+    over = over_mean or bright_ratio > max_bright
+    return ImageExposureReport(mean, dark_ratio, bright_ratio, under, over, under or over)

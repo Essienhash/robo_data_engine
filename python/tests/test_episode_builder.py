@@ -1,5 +1,5 @@
 """Unit tests for F01-F05 valid segment extraction, completeness, and quality flags,
-plus P1 (F03/F06/F07) reserved interface stubs.
+plus F03/F06/F07 in test_episode_boundaries_and_images.py.
 
 Compatible with both `pytest` and `python3 -m unittest`.
 """
@@ -18,22 +18,14 @@ from python.qa_pipeline import (  # noqa: E402
     FATAL_QUALITY_MASK,
     SOURCE_QUALITY_MASK,
     STRICT_REJECT_MASK,
-    EpisodeSlice,
-    EpisodeState,
     FrameQualityFlag,
-    ImageBlurReport,
-    ImageExposureReport,
     MissingSegment,
-    ModalityCompleteness,
     MultimodalCompletenessReport,
     ValidSegment,
-    analyze_exposure,
     check_numeric_validity,
     check_physical_range,
-    compute_laplacian_variance,
     compute_multimodal_completeness,
     detect_anomalies_mad,
-    detect_episode_boundaries,
     detect_missing_segments,
     extract_valid_segments,
     flags_to_valid_mask,
@@ -406,34 +398,6 @@ class TestEpisodeBuilder(unittest.TestCase):
         self.assertEqual(segs[0], ValidSegment(0, 10, 10, 9, 1, 297_000_000))
         # 第二段 [14, 20): 6 帧（5 有效 + 1 缺失），时长 5 * 33ms = 165ms
         self.assertEqual(segs[1], ValidSegment(14, 20, 6, 5, 1, 165_000_000))
-
-    # ==========================================
-    # P1 预留数据结构与占位接口校验（F03 / F06 / F07）
-    # ==========================================
-    def test_p1_reserved_types_and_stubs(self):
-        self.assertEqual(EpisodeState.START.value, "START")
-        ep = EpisodeSlice(0, 0, 100, 1_000_000_000, "state_machine")
-        self.assertEqual(ep.episode_id, 0)
-
-        blur = ImageBlurReport(laplacian_variance=120.5, is_blurry=False, threshold=100.0)
-        self.assertFalse(blur.is_blurry)
-
-        exp = ImageExposureReport(
-            mean_intensity=128.0,
-            dark_pixel_ratio=0.02,
-            bright_pixel_ratio=0.01,
-            is_underexposed=False,
-            is_overexposed=False,
-            is_bad_exposure=False,
-        )
-        self.assertFalse(exp.is_bad_exposure)
-
-        with self.assertRaises(NotImplementedError):
-            detect_episode_boundaries([0, 10])
-        with self.assertRaises(NotImplementedError):
-            compute_laplacian_variance([[0.0, 0.0], [0.0, 0.0]])
-        with self.assertRaises(NotImplementedError):
-            analyze_exposure([[128.0]])
 
     # ==========================================
     # v0.5.1 代码评审回归测试

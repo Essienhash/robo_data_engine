@@ -4,6 +4,24 @@
 
 ---
 
+## [v0.6.0] - 2026-12-25
+
+### Phase 5 Step 2：Episode 边界与图像质量分析（F03 / F06 / F07）
+- **F03 Episode 切分** — `python/qa_pipeline/episode_builder.py`
+  - 实现状态机与关节速度回退模式，支持连续静止帧阈值、可选尾部静止修剪、最小帧数过滤和连续 Episode 编号。
+  - 校验时间戳、状态、关节维度及有限 IEEE 754 `float64` 数值；状态模式优先，速度模式使用关节速度的无穷范数。
+- **F06 图像模糊检测** — 同上
+  - 使用内部像素的 4 邻域 Laplacian 总体方差；常规尺度直接计算中心化方差避免“先开方再平方”引入舍入误差，阈值邻域、溢出或极小方差下溢时自动回退精确有理数 `Fraction` 比较与转换；方差本身超出浮点范围时抛出 `OverflowError`。
+- **F07 曝光检测** — 同上
+  - 输出灰度均值、暗/亮像素比例及欠曝、过曝标记，支持两种标记同时成立；常量图像直接精确短路返回像素值，常规图像保持 `math.fsum` 快速路径，均值溢出或落入阈值邻域时回退精确 `Fraction` 交叉比较与单次舍入均值。
+- **测试与文档** — `python/tests/test_episode_boundaries_and_images.py`、`python/tests/test_episode_builder.py`、`README.md`
+  - 替换占位测试，覆盖状态转换、静止裁剪、输入校验、Laplacian 精确参考对拍、阈值等号临界、次正规下溢、常量图（`0.1`/`0.7`）及近边界非恒定均值精确判定。
+
+### 验证基线
+- `python3 -m unittest discover -s python/tests -v`：**43/43 通过**（`0.026s`）。
+- `ctest --test-dir build-tests --output-on-failure`：**9/9 通过**（`0.27s`）。
+- `git diff --check`：通过。
+
 ## [v0.5.5] - 2026-12-25
 
 ### 异常路径消除超大整数字符串转换限制
