@@ -284,10 +284,12 @@ class TestAnomalyDetectionAndFiltering(unittest.TestCase):
         self.assertAlmostEqual(z_nc.scores[1], math.sqrt(0.5), places=12)
         self.assertAlmostEqual(z_nc.scores[2], math.sqrt(2.0), places=12)
 
-        # 2. E01 tiny variance underflow does not zero out std
+        # 2. E01 tiny variance underflow does not zero out std (strict relative error check)
         tiny_stats = compute_basic_stats([0.0, 1e-200])
-        self.assertAlmostEqual(tiny_stats.mean, 5e-201)
-        self.assertAlmostEqual(tiny_stats.std, 5e-201)
+        self.assertGreater(tiny_stats.mean, 0.0)
+        self.assertGreater(tiny_stats.std, 0.0)
+        self.assertTrue(math.isclose(tiny_stats.mean, 5e-201, rel_tol=1e-12, abs_tol=0.0))
+        self.assertTrue(math.isclose(tiny_stats.std, 5e-201, rel_tol=1e-12, abs_tol=0.0))
         self.assertEqual(tiny_stats.variance, 0.0)  # 2.5e-401 underflows float64
 
         # 3. E05/E06 cross-scale [0.0, 1e-200, 2e-200, 1e-200, 1e308] preserves small cluster spread
@@ -300,6 +302,47 @@ class TestAnomalyDetectionAndFiltering(unittest.TestCase):
         # 4. E11 EMA preserves subnormal constant [5e-324, 5e-324]
         subnormal = math.nextafter(0.0, 1.0)
         self.assertEqual(ema_filter([subnormal, subnormal], 0.5), [subnormal, subnormal])
+
+    def test_v043_iqr_mad_threshold_overflow_and_step_lag_rounding(self):
+        # 1. E05 IQR: k * iqr > DBL_MAX must not overflow lower fence to -inf and miss outlier
+        iqr_seq = [-1.7e308, 1e308, 1e308, 1.7e308, 1.7e308]
+        iqr_hit = detect_anomalies_iqr(iqr_seq, k=3.0)
+        self.assertEqual(iqr_hit.anomaly_indices, [0])
+        self.assertTrue(math.isclose(iqr_hit.scores[0], 27.0 / 7.0, rel_tol=1e-12, abs_tol=0.0))
+        self.assertEqual(detect_anomalies_iqr(iqr_seq, k=4.0).anomaly_indices, [])
+
+        # 2. E06 MAD: dev / mad > DBL_MAX when k_consistency * dev / mad <= DBL_MAX must not false-positive
+        mad_seq = [-0.5, -0.5, 0.0, 0.5, 0.5, 1e308]
+        mad_below = detect_anomalies_mad(mad_seq, threshold=1.5e308)
+        self.assertEqual(mad_below.anomaly_indices, [])
+        self.assertTrue(math.isfinite(mad_below.scores[5]))
+        self.assertTrue(
+            math.isclose(mad_below.scores[5], (0.6744897501960817 * 2.0) * 1.0e308, rel_tol=1e-12, abs_tol=0.0)
+        )
+        mad_above = detect_anomalies_mad(mad_seq, threshold=1.3e308)
+        self.assertEqual(mad_above.anomaly_indices, [5])
+
+        # Subnormal MAD ratio preserves exact k_consistency score without underflowing k * dev
+        sub = math.nextafter(0.0, 1.0)
+        mad_sub = detect_anomalies_mad([0.0, sub, 2.0 * sub], threshold=3.5)
+        self.assertEqual(mad_sub.anomaly_indices, [])
+        self.assertTrue(math.isclose(mad_sub.scores[0], 0.6744897501960817, rel_tol=1e-12, abs_tol=0.0))
+        self.assertTrue(math.isclose(mad_sub.scores[2], 0.6744897501960817, rel_tol=1e-12, abs_tol=0.0))
+
+        # 3. E11 step lag: 1-ULP step must not round target back to low_level and falsely return 0
+        high_1ulp = math.nextafter(1.0, 2.0)
+        self.assertEqual(estimate_step_response_lag([1.0, high_1ulp], 0, 1.0, high_1ulp), 1)
+        self.assertEqual(estimate_step_response_lag([high_1ulp, 1.0], 0, high_1ulp, 1.0), 1)
+
+        high_2ulp = math.nextafter(high_1ulp, 2.0)
+        self.assertEqual(estimate_step_response_lag([1.0, high_1ulp, high_2ulp], 0, 1.0, high_2ulp, 0.5), 1)
+        self.assertEqual(estimate_step_response_lag([1.0, high_1ulp, high_2ulp], 0, 1.0, high_2ulp, 0.75), 2)
+
+        # Full float64 span step lag without overflow
+        self.assertEqual(
+            estimate_step_response_lag([-1.7e308, -0.1e308, 0.0, 1.7e308], 0, -1.7e308, 1.7e308, 0.5),
+            2,
+        )
 
 
 if __name__ == "__main__":

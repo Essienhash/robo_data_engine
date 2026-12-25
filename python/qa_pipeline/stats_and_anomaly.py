@@ -90,6 +90,30 @@ def _require_int(value: object, name: str) -> int:
     return value
 
 
+def _abs_diff_frexp(a: float, b: float) -> tuple[float, int]:
+    """Return (mantissa, exp) such that |a - b| == mantissa * 2**exp without float64 overflow."""
+    if a == b:
+        return 0.0, 0
+    diff = a - b
+    if math.isfinite(diff):
+        return math.frexp(abs(diff))
+    # Overflow only occurs when a and b have opposite signs and large magnitude (>= 2**970),
+    # so halving both via ldexp is bit-exact and guaranteed finite.
+    half_diff = abs(math.ldexp(a, -1) - math.ldexp(b, -1))
+    m, e = math.frexp(half_diff)
+    return m, e + 1
+
+
+def _safe_ldexp(mantissa: float, exp: int) -> float:
+    """Compute mantissa * 2**exp, saturating overflow to +/-inf."""
+    if mantissa == 0.0:
+        return 0.0
+    try:
+        return math.ldexp(mantissa, exp)
+    except OverflowError:
+        return math.inf if mantissa > 0.0 else -math.inf
+
+
 def _anchored_scaled_deviations(finite: Sequence[float]) -> tuple[List[float], float, float]:
     """Center finite values around finite[0] (when non-overflowing) and scale to [-1, 1].
 
@@ -161,10 +185,15 @@ def percentile(sorted_values: Sequence[float], q: float) -> float:
     pos = (q / 100.0) * (n - 1)
     lo = int(math.floor(pos))
     hi = int(math.ceil(pos))
-    if lo == hi:
-        return float(sorted_values[lo])
+    v_lo = float(sorted_values[lo])
+    v_hi = float(sorted_values[hi])
+    if lo == hi or v_lo == v_hi:
+        return v_lo
     frac = pos - lo
-    return float(sorted_values[lo]) * (1.0 - frac) + float(sorted_values[hi]) * frac
+    diff = v_hi - v_lo
+    if math.isfinite(diff):
+        return v_lo + frac * diff
+    return v_lo * (1.0 - frac) + v_hi * frac
 
 
 def compute_basic_stats(values: Sequence[float], ddof: int = 0) -> BasicStatsReport:
@@ -383,60 +412,40 @@ def detect_anomalies_iqr(
     sorted_finite = sorted(finite)
     q1 = percentile(sorted_finite, 25.0)
     q3 = percentile(sorted_finite, 75.0)
-    iqr = q3 - q1
+    m_iqr, e_iqr = _abs_diff_frexp(q3, q1)
 
-    # Only fall back to global scaling when q3 - q1 itself overflows float;
-    # otherwise compute directly so small-magnitude clusters are never underflowed by a huge outlier.
-    if not math.isfinite(iqr):
-        scale = max(abs(x) for x in finite)
-        sorted_scaled = sorted(x / scale for x in finite)
-        q1_s = percentile(sorted_scaled, 25.0)
-        q3_s = percentile(sorted_scaled, 75.0)
-        iqr_s = q3_s - q1_s
-        lower_s = q1_s - k * iqr_s
-        upper_s = q3_s + k * iqr_s
-        scores: List[float] = []
-        anomalies: List[int] = []
-        for i, v in enumerate(values):
-            fv = float(v)
-            if not math.isfinite(fv):
-                scores.append(math.nan)
-                continue
-            sv = fv / scale
-            if sv < lower_s:
-                score = (q1_s - sv) / iqr_s if iqr_s > 0.0 else math.inf
-                anomalies.append(i)
-                scores.append(score)
-            elif sv > upper_s:
-                score = (sv - q3_s) / iqr_s if iqr_s > 0.0 else math.inf
-                anomalies.append(i)
-                scores.append(score)
-            else:
-                scores.append(0.0)
-        return AnomalyDetectionResult("iqr", anomalies, scores, k)
-
-    margin = k * iqr
-    lower = q1 - margin
-    upper = q3 + margin
-
-    scores = []
-    anomalies = []
+    scores: List[float] = []
+    anomalies: List[int] = []
     for i, v in enumerate(values):
         fv = float(v)
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
 
-        if fv < lower:
-            diff = q1 - fv
-            score = (diff / iqr) if (iqr > 0.0 and math.isfinite(diff)) else math.inf
-            anomalies.append(i)
-            scores.append(score)
-        elif fv > upper:
-            diff = fv - q3
-            score = (diff / iqr) if (iqr > 0.0 and math.isfinite(diff)) else math.inf
-            anomalies.append(i)
-            scores.append(score)
+        if fv < q1:
+            if m_iqr == 0.0:
+                anomalies.append(i)
+                scores.append(math.inf)
+            else:
+                m_num, e_num = _abs_diff_frexp(q1, fv)
+                ratio = _safe_ldexp(m_num / m_iqr, e_num - e_iqr)
+                if ratio > k:
+                    anomalies.append(i)
+                    scores.append(ratio)
+                else:
+                    scores.append(0.0)
+        elif fv > q3:
+            if m_iqr == 0.0:
+                anomalies.append(i)
+                scores.append(math.inf)
+            else:
+                m_num, e_num = _abs_diff_frexp(fv, q3)
+                ratio = _safe_ldexp(m_num / m_iqr, e_num - e_iqr)
+                if ratio > k:
+                    anomalies.append(i)
+                    scores.append(ratio)
+                else:
+                    scores.append(0.0)
         else:
             scores.append(0.0)
 
@@ -461,38 +470,32 @@ def detect_anomalies_mad(
     # Normal-distribution consistency constant: Phi^-1(0.75) ≈ 0.67448975
     k_consistency = 0.6744897501960817
 
-    if not all(math.isfinite(d) for d in raw_devs):
-        scale = max(abs(x) for x in finite)
-        sorted_scaled = sorted(x / scale for x in finite)
-        med_s = percentile(sorted_scaled, 50.0)
-        mad_s = percentile(sorted(abs(x - med_s) for x in sorted_scaled), 50.0)
-        scores: List[float] = []
-        anomalies: List[int] = []
-        for i, v in enumerate(values):
-            fv = float(v)
-            if not math.isfinite(fv):
-                scores.append(math.nan)
-                continue
-            dev = abs((fv / scale) - med_s)
-            score = (k_consistency * dev / mad_s) if mad_s > 0.0 else (math.inf if dev > 0.0 else 0.0)
-            scores.append(score)
-            if score > threshold:
-                anomalies.append(i)
-        return AnomalyDetectionResult("mad", anomalies, scores, threshold)
+    if all(math.isfinite(d) for d in raw_devs):
+        mad = percentile(sorted(raw_devs), 50.0)
+        m_mad, e_mad = math.frexp(mad)
+    else:
+        # Overflow in x - med only happens when |med| >= 2**970, so halving via ldexp is exact.
+        half_med = math.ldexp(med, -1)
+        half_devs = sorted(abs(math.ldexp(x, -1) - half_med) for x in sorted_finite)
+        mad_half = percentile(half_devs, 50.0)
+        m_mad, e_mad = math.frexp(mad_half)
+        if m_mad > 0.0:
+            e_mad += 1
 
-    mad = percentile(sorted(raw_devs), 50.0)
-    scores = []
-    anomalies = []
+    scores: List[float] = []
+    anomalies: List[int] = []
     for i, v in enumerate(values):
         fv = float(v)
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
-        dev = abs(fv - med)
-        if mad > 0.0:
-            score = k_consistency * (dev / mad) if math.isfinite(dev / mad) else math.inf
+        m_dev, e_dev = _abs_diff_frexp(fv, med)
+        if m_dev == 0.0:
+            score = 0.0
+        elif m_mad == 0.0:
+            score = math.inf
         else:
-            score = math.inf if dev > 0.0 else 0.0
+            score = _safe_ldexp(k_consistency * (m_dev / m_mad), e_dev - e_mad)
         scores.append(score)
         if score > threshold:
             anomalies.append(i)
@@ -667,12 +670,27 @@ def estimate_step_response_lag(
     if not (math.isfinite(low_level) and math.isfinite(high_level)) or low_level == high_level:
         raise ValueError("step levels must be finite and distinct")
 
-    target = (1.0 - fraction) * low_level + fraction * high_level
-    rising = high_level >= low_level
+    rising = high_level > low_level
+    m_span, e_span = _abs_diff_frexp(high_level, low_level)
+
     for i in range(step_index, len(filtered_values)):
         v = float(filtered_values[i])
         if not math.isfinite(v):
             continue
-        if (v >= target) if rising else (v <= target):
+        if rising:
+            if v <= low_level:
+                continue
+            if v >= high_level:
+                return i - step_index
+            m_prog, e_prog = _abs_diff_frexp(v, low_level)
+        else:
+            if v >= low_level:
+                continue
+            if v <= high_level:
+                return i - step_index
+            m_prog, e_prog = _abs_diff_frexp(low_level, v)
+
+        progress = _safe_ldexp(m_prog / m_span, e_prog - e_span)
+        if progress >= fraction:
             return i - step_index
     return None

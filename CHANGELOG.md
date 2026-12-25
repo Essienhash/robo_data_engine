@@ -4,6 +4,25 @@
 
 ---
 
+## [v0.4.3] - 2026-12-25
+
+### E05/E06 极端阈值比值与 E11 阶跃相对进度精度修复
+- **`frexp`/`ldexp` 无损差值比值辅助与分位数加固** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 新增 `_abs_diff_frexp` 与 `_safe_ldexp`，将任意有限浮点数的绝对差分解为 `(mantissa, exp)`（相反符号极大值通过 `ldexp(..., -1)` 精确折半避免溢出），并在尾数域 `[0.5, 1.0)` 内完成比值运算后再统一按指数缩放。
+  - `percentile` 在 `v_lo == v_hi` 时直接返回原值以保留次正规数常量，在 `v_hi - v_lo` 有限时采用 `v_lo + frac * diff`。
+- **E05 IQR 阈值溢出修复（P2）** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 直接比较无溢出比值 `(q1 - fv) / iqr > k` 与 `(fv - q3) / iqr > k`，消除 `k * iqr` 先溢出为 `inf` 导致 `[-1.7e308, 1e308, 1e308, 1.7e308, 1.7e308]`（`k=3`）下界退化为 `-inf` 而漏报第 0 项的问题。
+- **E06 MAD 分数溢出修复（P2）** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 在尾数域计算 `k_consistency * (m_dev / m_mad)` 后再调用 `_safe_ldexp`，消除 `dev / mad` 先溢出为 `inf` 导致的误报（如 `[-0.5, -0.5, 0, 0.5, 0.5, 1e308]` 在 `threshold=1.5e308` 下精确算出 `1.349e308` 且不误报），同时对次正规数不发生 `k * dev` 下溢。
+- **E11 阶跃延迟相对进度修复（P2）** — `python/qa_pipeline/stats_and_anomaly.py`
+  - `estimate_step_response_lag` 改为比较相对阶跃进度 `(v - low) / (high - low) >= fraction`（越过端点直接短路判定），消除 1-ULP 阶跃 `[1.0, nextafter(1.0, 2.0)]` 目标值舍入回 `1.0` 而错误返回 `0` 的问题。
+- **测试断言收紧与回归覆盖（P3）** — `python/tests/test_stats_and_anomaly.py`
+  - 将 `[0.0, 1e-200]` 极小标准差测试改为显式 `> 0.0` + `math.isclose(..., rel_tol=1e-12, abs_tol=0.0)` 相对误差断言，并新增 `test_v043_iqr_mad_threshold_overflow_and_step_lag_rounding`。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**11/11 测试全部通过**（`0.002s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.27s`）。
+
 ## [v0.4.2] - 2026-12-25
 
 ### E01/E04/E05/E06/E11 近似常量、极小下溢与跨数量级精度修复
