@@ -4,6 +4,19 @@
 
 ---
 
+## [v0.5.5] - 2026-12-25
+
+### 异常路径消除超大整数字符串转换限制
+- **安全错误信息格式化** — `python/qa_pipeline/episode_builder.py`
+  - 修复 `_apply_index_flag`（越界索引）、`_validate_timestamps_ns`（时间戳回退）与 `generate_frame_quality_flags`（非 `str` 或非法来源标签）在错误消息中直接格式化任意大整数（如 `10**10000`）导致触发 Python `int_max_str_digits` 报错并丢失字段名/下标的问题；现统一仅输出字段名、元素下标与类型/长度信息。
+- **回归测试** — `python/tests/test_episode_builder.py`
+  - 新增 `test_v055_error_messages_avoid_huge_int_formatting`，验证 `10**10000` 在索引越界、时间戳回退与非法 `source_qualities` 三条异常路径下均准确保留字段名与下标，且不触发 `Exceeds the limit`。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**32/32 测试全部通过**（`0.019s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.27s`）。
+- 执行 `git diff --check`：通过。
+
 ## [v0.5.4] - 2026-12-25
 
 ### F05 来源唯一性、原始整数解析与 F04 必需模态准入校验

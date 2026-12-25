@@ -231,7 +231,8 @@ def _validate_timestamps_ns(timestamps_ns: Sequence[int], expected_len: int) -> 
         its = _require_int(ts, f"timestamps_ns[{i}]")
         if i > 0 and its < validated[i - 1]:
             raise ValueError(
-                f"timestamps_ns must be non-decreasing (index {i}: {its} < {validated[i - 1]})"
+                f"timestamps_ns must be non-decreasing at index {i} "
+                f"(timestamps_ns[{i}] < timestamps_ns[{i - 1}])"
             )
         validated.append(its)
     return validated
@@ -262,7 +263,7 @@ def _apply_index_flag(
     for pos, raw_idx in enumerate(seq):
         idx = _require_int(raw_idx, f"{name}[{pos}]")
         if idx < 0 or idx >= n:
-            raise ValueError(f"{name}[{pos}]={idx} out of bounds for [0, {n})")
+            raise ValueError(f"{name}[{pos}] is out of bounds for [0, {n})")
         flags[idx] |= flag
 
 
@@ -301,9 +302,15 @@ def generate_frame_quality_flags(
                 f"source_qualities length ({len(sq_seq)}) must match total_frames ({n})"
             )
         for i, q in enumerate(sq_seq):
-            if not isinstance(q, str) or q not in _SOURCE_QUALITY_MAP:
+            if not isinstance(q, str):
                 raise ValueError(
-                    f"source_qualities[{i}]={q!r} is invalid; "
+                    f"source_qualities[{i}] must be a str (got {type(q).__name__}); "
+                    f"expected one of {sorted(_SOURCE_QUALITY_MAP.keys())}"
+                )
+            if q not in _SOURCE_QUALITY_MAP:
+                detail = f"={q!r}" if len(q) <= 64 else f" (len={len(q)})"
+                raise ValueError(
+                    f"source_qualities[{i}]{detail} is invalid; "
                     f"expected one of {sorted(_SOURCE_QUALITY_MAP.keys())}"
                 )
             flags[i] |= _SOURCE_QUALITY_MAP[q]

@@ -868,6 +868,32 @@ class TestEpisodeBuilder(unittest.TestCase):
                     {"camera": [True]}, required_modalities=bad_req  # type: ignore[arg-type]
                 )
 
+    def test_v055_error_messages_avoid_huge_int_formatting(self):
+        huge = 10**10000
+
+        # 1. 索引越界：保留字段名与元素下标，不触发 int_max_str_digits
+        with self.assertRaises(ValueError) as ctx_idx:
+            generate_frame_quality_flags(1, missing_indices=[huge])
+        msg_idx = str(ctx_idx.exception)
+        self.assertIn("missing_indices[0]", msg_idx)
+        self.assertNotIn("Exceeds the limit", msg_idx)
+
+        # 2. 时间戳回退：保留字段名与回退下标，不触发 int_max_str_digits
+        with self.assertRaises(ValueError) as ctx_ts:
+            detect_missing_segments([True, False], timestamps_ns=[huge, 0])
+        msg_ts = str(ctx_ts.exception)
+        self.assertIn("timestamps_ns", msg_ts)
+        self.assertIn("index 1", msg_ts)
+        self.assertNotIn("Exceeds the limit", msg_ts)
+
+        # 3. 非法来源标签传入超大整数：保留字段名、下标与类型名，不触发 int_max_str_digits
+        with self.assertRaises(ValueError) as ctx_sq:
+            generate_frame_quality_flags(1, source_qualities=[huge])  # type: ignore[list-item]
+        msg_sq = str(ctx_sq.exception)
+        self.assertIn("source_qualities[0]", msg_sq)
+        self.assertIn("int", msg_sq)
+        self.assertNotIn("Exceeds the limit", msg_sq)
+
 
 if __name__ == "__main__":
     unittest.main()
