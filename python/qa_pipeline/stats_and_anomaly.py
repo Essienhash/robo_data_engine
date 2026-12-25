@@ -90,6 +90,29 @@ def _require_int(value: object, name: str) -> int:
     return value
 
 
+def _anchored_scaled_deviations(finite: Sequence[float]) -> tuple[List[float], float, float]:
+    """Center finite values around finite[0] (when non-overflowing) and scale to [-1, 1].
+
+    Returns (scaled_values, mean_scaled, scale_factor) where original deviations satisfy
+    x_i - mean_x == (scaled_values[i] - mean_scaled) * scale_factor.
+    """
+    anchor = finite[0]
+    diffs = [x - anchor for x in finite]
+    if all(math.isfinite(d) for d in diffs):
+        max_d = max(abs(d) for d in diffs)
+        if max_d == 0.0:
+            return [0.0] * len(finite), 0.0, 0.0
+        scaled = [d / max_d for d in diffs]
+        mean_s = math.fsum(scaled) / len(scaled)
+        return scaled, mean_s, max_d
+
+    # Fallback when x - anchor overflows float (e.g., values spanning -1e308..+1e308)
+    scale = max(abs(x) for x in finite)
+    scaled = [x / scale for x in finite]
+    mean_s = math.fsum(scaled) / len(scaled)
+    return scaled, mean_s, scale
+
+
 # ==========================================
 # E08: NaN / Inf 数值有效性检查
 # ==========================================
@@ -157,15 +180,21 @@ def compute_basic_stats(values: Sequence[float], ddof: int = 0) -> BasicStatsRep
     if n <= ddof:
         raise ValueError(f"finite sample count ({n}) must be greater than ddof ({ddof})")
 
-    # The standard library accumulates exact ratios for finite floats.
+    # Compute mean via exact rational accumulation, and std via anchored scaling so
+    # tiny variances (e.g. [0.0, 1e-200]) do not underflow std to 0.0.
     mean_val = statistics.mean(finite)
-    try:
-        var_val = statistics.pvariance(finite) * (n / (n - ddof))
-    except OverflowError as exc:
-        raise OverflowError("variance exceeds the floating-point range") from exc
-    if not math.isfinite(var_val):
-        raise OverflowError("variance exceeds the floating-point range")
-    std_val = math.sqrt(var_val)
+    scaled, mean_s, scale = _anchored_scaled_deviations(finite)
+    if scale == 0.0:
+        std_val = 0.0
+        var_val = 0.0
+    else:
+        std_s = math.sqrt(math.fsum((s - mean_s) ** 2 for s in scaled) / (n - ddof))
+        std_val = std_s * scale
+        if not math.isfinite(std_val):
+            raise OverflowError("standard deviation exceeds the floating-point range")
+        var_val = std_val * std_val
+        if not math.isfinite(var_val):
+            raise OverflowError("variance exceeds the floating-point range")
 
     sorted_finite = sorted(finite)
     p50 = percentile(sorted_finite, 50.0)
@@ -316,23 +345,23 @@ def detect_anomalies_zscore(
     if not finite:
         return AnomalyDetectionResult("zscore", [], [math.nan] * len(values), threshold)
 
-    scale = max(abs(x) for x in finite)
+    scaled, mean_s, scale = _anchored_scaled_deviations(finite)
     if scale == 0.0:
         scores = [0.0 if math.isfinite(float(v)) else math.nan for v in values]
         return AnomalyDetectionResult("zscore", [], scores, threshold)
 
-    scaled_finite = [x / scale for x in finite]
-    mean_s = math.fsum(scaled_finite) / len(scaled_finite)
-    std_s = math.sqrt(math.fsum((x - mean_s) ** 2 for x in scaled_finite) / len(scaled_finite))
+    std_s = math.sqrt(math.fsum((x - mean_s) ** 2 for x in scaled) / len(scaled))
 
     scores: List[float] = []
     anomalies: List[int] = []
+    finite_idx = 0
     for i, v in enumerate(values):
         fv = float(v)
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
-        score = abs((fv / scale) - mean_s) / std_s if std_s > 0.0 else 0.0
+        score = abs(scaled[finite_idx] - mean_s) / std_s if std_s > 0.0 else 0.0
+        finite_idx += 1
         scores.append(score)
         if score > threshold:
             anomalies.append(i)
@@ -351,37 +380,63 @@ def detect_anomalies_iqr(
     if not finite:
         return AnomalyDetectionResult("iqr", [], [math.nan] * len(values), k)
 
-    scale = max(abs(x) for x in finite)
-    if scale == 0.0:
-        scores = [0.0 if math.isfinite(float(v)) else math.nan for v in values]
-        return AnomalyDetectionResult("iqr", [], scores, k)
-
-    sorted_scaled = sorted(x / scale for x in finite)
-    q1 = percentile(sorted_scaled, 25.0)
-    q3 = percentile(sorted_scaled, 75.0)
+    sorted_finite = sorted(finite)
+    q1 = percentile(sorted_finite, 25.0)
+    q3 = percentile(sorted_finite, 75.0)
     iqr = q3 - q1
-    lower = q1 - k * iqr
-    upper = q3 + k * iqr
 
-    scores: List[float] = []
-    anomalies: List[int] = []
+    # Only fall back to global scaling when q3 - q1 itself overflows float;
+    # otherwise compute directly so small-magnitude clusters are never underflowed by a huge outlier.
+    if not math.isfinite(iqr):
+        scale = max(abs(x) for x in finite)
+        sorted_scaled = sorted(x / scale for x in finite)
+        q1_s = percentile(sorted_scaled, 25.0)
+        q3_s = percentile(sorted_scaled, 75.0)
+        iqr_s = q3_s - q1_s
+        lower_s = q1_s - k * iqr_s
+        upper_s = q3_s + k * iqr_s
+        scores: List[float] = []
+        anomalies: List[int] = []
+        for i, v in enumerate(values):
+            fv = float(v)
+            if not math.isfinite(fv):
+                scores.append(math.nan)
+                continue
+            sv = fv / scale
+            if sv < lower_s:
+                score = (q1_s - sv) / iqr_s if iqr_s > 0.0 else math.inf
+                anomalies.append(i)
+                scores.append(score)
+            elif sv > upper_s:
+                score = (sv - q3_s) / iqr_s if iqr_s > 0.0 else math.inf
+                anomalies.append(i)
+                scores.append(score)
+            else:
+                scores.append(0.0)
+        return AnomalyDetectionResult("iqr", anomalies, scores, k)
+
+    margin = k * iqr
+    lower = q1 - margin
+    upper = q3 + margin
+
+    scores = []
+    anomalies = []
     for i, v in enumerate(values):
         fv = float(v)
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
 
-        sv = fv / scale
-        if sv < lower:
-            dist = lower - sv
-            score = (q1 - sv) / iqr if iqr > 0.0 else math.inf
+        if fv < lower:
+            diff = q1 - fv
+            score = (diff / iqr) if (iqr > 0.0 and math.isfinite(diff)) else math.inf
             anomalies.append(i)
-            scores.append(score if dist > 0.0 else 0.0)
-        elif sv > upper:
-            dist = sv - upper
-            score = (sv - q3) / iqr if iqr > 0.0 else math.inf
+            scores.append(score)
+        elif fv > upper:
+            diff = fv - q3
+            score = (diff / iqr) if (iqr > 0.0 and math.isfinite(diff)) else math.inf
             anomalies.append(i)
-            scores.append(score if dist > 0.0 else 0.0)
+            scores.append(score)
         else:
             scores.append(0.0)
 
@@ -399,29 +454,43 @@ def detect_anomalies_mad(
     if not finite:
         return AnomalyDetectionResult("mad", [], [math.nan] * len(values), threshold)
 
-    scale = max(abs(x) for x in finite)
-    if scale == 0.0:
-        scores = [0.0 if math.isfinite(float(v)) else math.nan for v in values]
-        return AnomalyDetectionResult("mad", [], scores, threshold)
-
-    sorted_scaled = sorted(x / scale for x in finite)
-    med = percentile(sorted_scaled, 50.0)
-    abs_devs = sorted(abs(x - med) for x in sorted_scaled)
-    mad = percentile(abs_devs, 50.0)
+    sorted_finite = sorted(finite)
+    med = percentile(sorted_finite, 50.0)
+    raw_devs = [abs(x - med) for x in sorted_finite]
 
     # Normal-distribution consistency constant: Phi^-1(0.75) ≈ 0.67448975
     k_consistency = 0.6744897501960817
-    scores: List[float] = []
-    anomalies: List[int] = []
 
+    if not all(math.isfinite(d) for d in raw_devs):
+        scale = max(abs(x) for x in finite)
+        sorted_scaled = sorted(x / scale for x in finite)
+        med_s = percentile(sorted_scaled, 50.0)
+        mad_s = percentile(sorted(abs(x - med_s) for x in sorted_scaled), 50.0)
+        scores: List[float] = []
+        anomalies: List[int] = []
+        for i, v in enumerate(values):
+            fv = float(v)
+            if not math.isfinite(fv):
+                scores.append(math.nan)
+                continue
+            dev = abs((fv / scale) - med_s)
+            score = (k_consistency * dev / mad_s) if mad_s > 0.0 else (math.inf if dev > 0.0 else 0.0)
+            scores.append(score)
+            if score > threshold:
+                anomalies.append(i)
+        return AnomalyDetectionResult("mad", anomalies, scores, threshold)
+
+    mad = percentile(sorted(raw_devs), 50.0)
+    scores = []
+    anomalies = []
     for i, v in enumerate(values):
         fv = float(v)
         if not math.isfinite(fv):
             scores.append(math.nan)
             continue
-        dev = abs((fv / scale) - med)
+        dev = abs(fv - med)
         if mad > 0.0:
-            score = k_consistency * dev / mad
+            score = k_consistency * (dev / mad) if math.isfinite(dev / mad) else math.inf
         else:
             score = math.inf if dev > 0.0 else 0.0
         scores.append(score)
@@ -576,7 +645,7 @@ def ema_filter(values: Sequence[float], alpha: float) -> List[float]:
             continue
         if state is None:
             state = fv
-        else:
+        elif fv != state:
             state = alpha * fv + (1.0 - alpha) * state
         out.append(state)
     return out

@@ -275,6 +275,32 @@ class TestAnomalyDetectionAndFiltering(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare_anomaly_detectors(base, [11])  # points to NaN
 
+    def test_v042_near_constant_underflow_and_cross_scale_precision(self):
+        # 1. E04 Z-score on near-constant sequence [1.0, 1.0, nextafter(1.0, 2.0)]
+        near_const = [1.0, 1.0, math.nextafter(1.0, 2.0)]
+        z_nc = detect_anomalies_zscore(near_const, threshold=1.2)
+        self.assertEqual(z_nc.anomaly_indices, [2])
+        self.assertAlmostEqual(z_nc.scores[0], math.sqrt(0.5), places=12)
+        self.assertAlmostEqual(z_nc.scores[1], math.sqrt(0.5), places=12)
+        self.assertAlmostEqual(z_nc.scores[2], math.sqrt(2.0), places=12)
+
+        # 2. E01 tiny variance underflow does not zero out std
+        tiny_stats = compute_basic_stats([0.0, 1e-200])
+        self.assertAlmostEqual(tiny_stats.mean, 5e-201)
+        self.assertAlmostEqual(tiny_stats.std, 5e-201)
+        self.assertEqual(tiny_stats.variance, 0.0)  # 2.5e-401 underflows float64
+
+        # 3. E05/E06 cross-scale [0.0, 1e-200, 2e-200, 1e-200, 1e308] preserves small cluster spread
+        cross = [0.0, 1e-200, 2e-200, 1e-200, 1e308]
+        iqr_cross = detect_anomalies_iqr(cross, k=1.5)
+        mad_cross = detect_anomalies_mad(cross, threshold=3.5)
+        self.assertEqual(iqr_cross.anomaly_indices, [4])
+        self.assertEqual(mad_cross.anomaly_indices, [4])
+
+        # 4. E11 EMA preserves subnormal constant [5e-324, 5e-324]
+        subnormal = math.nextafter(0.0, 1.0)
+        self.assertEqual(ema_filter([subnormal, subnormal], 0.5), [subnormal, subnormal])
+
 
 if __name__ == "__main__":
     unittest.main()

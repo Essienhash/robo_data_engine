@@ -4,18 +4,22 @@
 
 ---
 
-## [v0.4.1] - 2026-12-25
+## [v0.4.2] - 2026-12-25
 
-### Python 质检修复与性能优化
-- `python/qa_pipeline/stats_and_anomaly.py` 增加量程、阈值、时间戳和评估索引校验，明确无正样本时的指标口径。基础统计使用标准库精确累加，超出浮点方差范围时报错。
-- E10 使用队列和增量整数累加维护滑动均值，避免窗口重复扫描及浮点累加溢出。E11 拒绝非有限或相同的阶跃水平。
-- `python/tests/test_stats_and_anomaly.py` 补充回归用例，`.gitignore` 忽略 Python 字节码缓存。
+### E01/E04/E05/E06/E11 近似常量、极小下溢与跨数量级精度修复
+- **E04 Z-score 与 E01 标准差锚点中心化缩放** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 新增 `_anchored_scaled_deviations`：优先相对首样本锚点做差再缩放至 `[-1, 1]`，仅在差值溢出时回退全局缩放。
+  - 修复 E04 在近似常量序列 `[1.0, 1.0, math.nextafter(1.0, 2.0)]` 上因全局缩放导致分数退化为 `[1, 1, 1]` 的精度问题（精确恢复为 `[0.707, 0.707, 1.414]`）。
+  - 修复 E01 在 `[0.0, 1e-200]` 上先算方差再开方导致 `std` 下溢归零的问题（精确算出 `std = 5e-201`，方差超下界自然归零）。
+- **E05 IQR / E06 MAD 跨数量级保真** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 优先在原始量级计算 `q1`/`q3`/`iqr` 与 `med`/`mad`，仅在差值本身溢出 `float` 时回退全局缩放，避免 `[0.0, 1e-200, 2e-200, 1e-200, 1e308]` 跨数量级场景下小簇差异被下溢抹零。
+- **E11 EMA 极小常量保恒定** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 当 `fv == state` 时直接保持状态，避免 `5e-324` 次正规数经双边乘法下溢为 `0.0`。
+- **回归测试** — `python/tests/test_stats_and_anomaly.py`
+  - 新增 `test_v042_near_constant_underflow_and_cross_scale_precision` 覆盖上述 4 项数值边界。
 
-### 验证
-- `python3 -m unittest discover -s python/tests -v`：8/8 通过。
-- `./scripts/run_tests.sh`：C++ CTest 9/9 通过，报告 `test-reports/test-report-20261225-162022.md`。
-
----
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**10/10 测试全部通过**（`0.002s`）。
 
 ## [v0.4.1] - 2026-12-25
 
