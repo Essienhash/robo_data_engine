@@ -4,6 +4,23 @@
 
 ---
 
+## [v0.5.3] - 2026-12-25
+
+### F01 / F02 / F04 / F05 对抗式边界测试与输入契约加固
+- **严格有序序列校验（`_require_sequence`）** — `python/qa_pipeline/episode_builder.py`
+  - 对 `valid_mask`、`timestamps_ns`、`flags`、`source_qualities` 及各索引列表统一校验为有序 `Sequence` 并拒绝 `str` / `bytes` / `bytearray` / `memoryview` / `set` / `dict`，消除空字符串、无序集合或字典键被静默接受的风险。
+- **拒绝 `Enum` / `IntFlag` 伪装整数或浮点门槛** — `python/qa_pipeline/episode_builder.py`
+  - `_require_int` 与 `_validate_rate_threshold` 显式排除 `Enum` 子类（如 `FrameQualityFlag.RAW`），防止位掩码值被误当作帧数、时间戳或完整率门槛；同时将 `-0.0` 门槛规范化为 `0.0`。
+- **F04 映射类型与空白模态名校验** — `python/qa_pipeline/episode_builder.py`
+  - `compute_multimodal_completeness` 校验 `modality_masks` 必须为非空 `Mapping`（不再抛出 `AttributeError`），并拒绝仅含空白字符的模态名（如 `"   "`）。
+- **对抗式边界单测** — `python/tests/test_episode_builder.py`
+  - 新增 `test_v053_adversarial_boundary_checks`，覆盖 22 组非法容器/枚举/越界浮点拦截、`tuple`/`range` 只读序列兼容、`INT64_MIN..INT64_MAX` 全跨度无溢出、重复时间戳 `0ns` 跨度、`max_gap_ns`/`max_gap_frames` 双阈值 OR 硬切断以及 F04 返回结果隔离性。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**28/28 测试全部通过**（`0.019s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.28s`）。
+- 执行 `git diff --check`：通过。
+
 ## [v0.5.2] - 2026-12-25
 
 ### F04 联合有效帧准入、极大整数阈值校验与 F05 来源显式校验

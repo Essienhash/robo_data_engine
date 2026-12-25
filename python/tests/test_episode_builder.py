@@ -556,6 +556,138 @@ class TestEpisodeBuilder(unittest.TestCase):
         with self.assertRaises(ValueError):
             flags_to_valid_mask(sample_flags, require_source=1)  # type: ignore[arg-type]
 
+    # ==========================================
+    # v0.5.3 对抗式容器/枚举/极值边界测试
+    # ==========================================
+    def test_v053_adversarial_boundary_checks(self):
+        # 1. 非有序序列（str/bytes/memoryview/set/dict/非映射）与 Enum 伪装整数均应统一抛 ValueError
+        bad_calls = [
+            lambda: generate_frame_quality_flags(0, source_qualities=""),  # type: ignore[arg-type]
+            lambda: generate_frame_quality_flags(3, missing_indices={0: "x"}),  # type: ignore[arg-type]
+            lambda: generate_frame_quality_flags(3, outlier_indices={0, 1}),  # type: ignore[arg-type]
+            lambda: generate_frame_quality_flags(FrameQualityFlag.RAW),
+            lambda: flags_to_valid_mask(""),  # type: ignore[arg-type]
+            lambda: flags_to_valid_mask(b""),  # type: ignore[arg-type]
+            lambda: flags_to_valid_mask(memoryview(b"")),  # type: ignore[arg-type]
+            lambda: flags_to_valid_mask({FrameQualityFlag.RAW}),  # type: ignore[arg-type]
+            lambda: detect_missing_segments({True: 1, False: 2}),  # type: ignore[arg-type]
+            lambda: detect_missing_segments({True, False}),  # type: ignore[arg-type]
+            lambda: detect_missing_segments(""),  # type: ignore[arg-type]
+            lambda: detect_missing_segments([True, False, True], max_gap_frames=FrameQualityFlag.RAW),
+            lambda: extract_valid_segments(""),  # type: ignore[arg-type]
+            lambda: extract_valid_segments([True, False], timestamps_ns={0: "a", 10: "b"}),  # type: ignore[arg-type]
+            lambda: extract_valid_segments([True], min_frames=FrameQualityFlag.RAW),
+            lambda: compute_multimodal_completeness(["camera"]),  # type: ignore[arg-type]
+            lambda: compute_multimodal_completeness({"   ": [True]}),
+            lambda: compute_multimodal_completeness({"cam": {True: 1}}),  # type: ignore[arg-type]
+            lambda: compute_multimodal_completeness({"cam": ""}),  # type: ignore[arg-type]
+            lambda: compute_multimodal_completeness(
+                {"cam": [True]}, min_joint_completeness=FrameQualityFlag.RAW
+            ),
+            lambda: compute_multimodal_completeness(
+                {"cam": [True]}, min_modality_completeness=math.nextafter(1.0, 2.0)
+            ),
+            lambda: compute_multimodal_completeness(
+                {"cam": [True]}, min_joint_completeness=-math.nextafter(0.0, 1.0)
+            ),
+        ]
+        for call in bad_calls:
+            with self.assertRaises(ValueError):
+                call()
+
+        # 2. 合法只读序列（tuple / range）与 -0.0 门槛应正常工作
+        flags_from_tuple = generate_frame_quality_flags(
+            total_frames=2,
+            source_qualities=("RAW", "ZOH"),
+            outlier_indices=range(1, 2),
+        )
+        self.assertEqual(
+            flags_from_tuple,
+            [FrameQualityFlag.RAW, FrameQualityFlag.ZOH | FrameQualityFlag.OUTLIER],
+        )
+        neg_zero_rep = compute_multimodal_completeness(
+            {"camera": (True, False)}, min_modality_completeness=-0.0, min_joint_completeness=-0.0
+        )
+        self.assertTrue(neg_zero_rep.passed_gate)
+
+        # 3. 极值 int64 时间戳跨度无溢出（INT64_MIN .. INT64_MAX）
+        int64_min = -(1 << 63)
+        int64_max = (1 << 63) - 1
+        full_span = int64_max - int64_min  # (1 << 64) - 1
+        extreme_ts = [int64_min, 0, int64_max]
+        extreme_mask = [True, False, True]
+
+        segs_eq = detect_missing_segments(extreme_mask, timestamps_ns=extreme_ts, max_gap_ns=full_span)
+        self.assertEqual(len(segs_eq), 1)
+        self.assertEqual(segs_eq[0].duration_ns, full_span)
+        self.assertFalse(segs_eq[0].is_hard_cut)
+
+        segs_gt = detect_missing_segments(
+            extreme_mask, timestamps_ns=extreme_ts, max_gap_ns=full_span - 1
+        )
+        self.assertTrue(segs_gt[0].is_hard_cut)
+
+        bridged_extreme = extract_valid_segments(
+            extreme_mask, timestamps_ns=extreme_ts, max_gap_ns=full_span, bridge_short_gaps=True
+        )
+        self.assertEqual(bridged_extreme, [ValidSegment(0, 3, 3, 2, 1, full_span)])
+
+        # 4. 重复时间戳 + 0ns 跨度 + max_gap_frames=0 边界
+        dup_ts = [100, 100, 100, 100]
+        dup_mask = [True, False, True, True]
+        self.assertEqual(
+            extract_valid_segments(
+                dup_mask, timestamps_ns=dup_ts, max_gap_ns=0, bridge_short_gaps=True
+            ),
+            [ValidSegment(0, 4, 4, 3, 1, 0)],
+        )
+        self.assertEqual(
+            extract_valid_segments(
+                dup_mask, timestamps_ns=dup_ts, max_gap_frames=0, bridge_short_gaps=True
+            ),
+            [ValidSegment(0, 1, 1, 1, 0, 0), ValidSegment(2, 4, 2, 2, 0, 0)],
+        )
+        self.assertEqual(
+            extract_valid_segments(dup_mask, timestamps_ns=dup_ts, min_duration_ns=1), []
+        )
+
+        # 5. F01 双阈值（max_gap_ns 与 max_gap_frames）OR 硬切断语义 & 全无效/孤立单帧裁剪
+        ts6 = [0, 10, 20, 30, 40, 50]
+        mask6 = [True, False, False, True, False, True]
+        # Gap1=[1,3) (2帧,30ns), Gap2=[4,5) (1帧,20ns)
+        # 仅按帧数硬切断 Gap1
+        self.assertEqual(
+            extract_valid_segments(
+                mask6, timestamps_ns=ts6, max_gap_ns=100, max_gap_frames=1, bridge_short_gaps=True
+            ),
+            [ValidSegment(0, 1, 1, 1, 0, 0), ValidSegment(3, 6, 3, 2, 1, 20)],
+        )
+        # 仅按时间硬切断 Gap1
+        self.assertEqual(
+            extract_valid_segments(
+                mask6, timestamps_ns=ts6, max_gap_ns=25, max_gap_frames=10, bridge_short_gaps=True
+            ),
+            [ValidSegment(0, 1, 1, 1, 0, 0), ValidSegment(3, 6, 3, 2, 1, 20)],
+        )
+        # 全无效序列在桥接模式下返回空列表
+        self.assertEqual(
+            extract_valid_segments([False, False, False], max_gap_frames=5, bridge_short_gaps=True),
+            [],
+        )
+        # 单帧有效夹在首尾硬切断之间
+        self.assertEqual(
+            extract_valid_segments(
+                [False, False, True, False, False], max_gap_frames=1, bridge_short_gaps=True
+            ),
+            [ValidSegment(2, 3, 1, 1, 0, None)],
+        )
+
+        # 6. F04 输出隔离性：后续修改调用方输入列表不影响已返回报告
+        cam_list = [True, True]
+        rep = compute_multimodal_completeness({"camera": cam_list})
+        cam_list[0] = False
+        self.assertEqual(rep.joint_valid_mask, [True, True])
+
 
 if __name__ == "__main__":
     unittest.main()

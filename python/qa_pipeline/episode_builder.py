@@ -17,6 +17,7 @@ Reserved in Phase 5 Step 1 (P1 stubs for Step 2):
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping as MappingABC, Sequence as SequenceABC
 from dataclasses import dataclass
 from enum import Enum, IntFlag
 from typing import Dict, List, Mapping, Optional, Sequence
@@ -184,7 +185,7 @@ class ImageExposureReport:
 # 内部参数校验辅助
 # ==========================================
 def _require_int(value: object, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, (bool, Enum)) or not isinstance(value, int):
         raise ValueError(f"{name} must be an integer")
     return value
 
@@ -196,9 +197,16 @@ def _require_non_negative_int(value: object, name: str) -> int:
     return iv
 
 
+def _require_sequence(value: object, name: str) -> Sequence[object]:
+    if isinstance(value, (str, bytes, bytearray, memoryview)) or not isinstance(value, SequenceABC):
+        raise ValueError(f"{name} must be an ordered sequence (not str/bytes/set/mapping)")
+    return value
+
+
 def _validate_bool_mask(mask: Sequence[bool], name: str = "valid_mask") -> List[bool]:
+    seq = _require_sequence(mask, name)
     validated: List[bool] = []
-    for i, item in enumerate(mask):
+    for i, item in enumerate(seq):
         if not isinstance(item, bool):
             raise ValueError(f"{name}[{i}] must be a bool")
         validated.append(item)
@@ -206,12 +214,13 @@ def _validate_bool_mask(mask: Sequence[bool], name: str = "valid_mask") -> List[
 
 
 def _validate_timestamps_ns(timestamps_ns: Sequence[int], expected_len: int) -> List[int]:
-    if len(timestamps_ns) != expected_len:
+    seq = _require_sequence(timestamps_ns, "timestamps_ns")
+    if len(seq) != expected_len:
         raise ValueError(
-            f"timestamps_ns length ({len(timestamps_ns)}) must match sequence length ({expected_len})"
+            f"timestamps_ns length ({len(seq)}) must match sequence length ({expected_len})"
         )
     validated: List[int] = []
-    for i, ts in enumerate(timestamps_ns):
+    for i, ts in enumerate(seq):
         its = _require_int(ts, f"timestamps_ns[{i}]")
         if i > 0 and its < validated[i - 1]:
             raise ValueError(
@@ -222,7 +231,7 @@ def _validate_timestamps_ns(timestamps_ns: Sequence[int], expected_len: int) -> 
 
 
 def _validate_rate_threshold(value: float, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, (bool, Enum)) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite float in [0.0, 1.0]")
     if isinstance(value, int):
         if value < 0 or value > 1:
@@ -230,7 +239,7 @@ def _validate_rate_threshold(value: float, name: str) -> float:
         return float(value)
     if not math.isfinite(value) or value < 0.0 or value > 1.0:
         raise ValueError(f"{name} must be a finite float in [0.0, 1.0]")
-    return float(value)
+    return 0.0 if value == 0.0 else float(value)
 
 
 def _apply_index_flag(
@@ -241,8 +250,9 @@ def _apply_index_flag(
 ) -> None:
     if indices is None:
         return
+    seq = _require_sequence(indices, name)
     n = len(flags)
-    for pos, raw_idx in enumerate(indices):
+    for pos, raw_idx in enumerate(seq):
         idx = _require_int(raw_idx, f"{name}[{pos}]")
         if idx < 0 or idx >= n:
             raise ValueError(f"{name}[{pos}]={idx} out of bounds for [0, {n})")
@@ -278,11 +288,12 @@ def generate_frame_quality_flags(
     flags: List[FrameQualityFlag] = [FrameQualityFlag.NONE] * n
 
     if source_qualities is not None:
-        if len(source_qualities) != n:
+        sq_seq = _require_sequence(source_qualities, "source_qualities")
+        if len(sq_seq) != n:
             raise ValueError(
-                f"source_qualities length ({len(source_qualities)}) must match total_frames ({n})"
+                f"source_qualities length ({len(sq_seq)}) must match total_frames ({n})"
             )
-        for i, q in enumerate(source_qualities):
+        for i, q in enumerate(sq_seq):
             if not isinstance(q, str) or q not in _SOURCE_QUALITY_MAP:
                 raise ValueError(
                     f"source_qualities[{i}]={q!r} is invalid; "
@@ -325,8 +336,9 @@ def flags_to_valid_mask(
     validated_reject = _validate_quality_flag(reject_mask, "reject_mask")
     if not isinstance(require_source, bool):
         raise ValueError("require_source must be a bool")
+    flag_seq = _require_sequence(flags, "flags")
     mask: List[bool] = []
-    for i, flag in enumerate(flags):
+    for i, flag in enumerate(flag_seq):
         validated_flag = _validate_quality_flag(flag, f"flags[{i}]")
         no_defect = (validated_flag & validated_reject) == FrameQualityFlag.NONE
         has_source = (
@@ -569,8 +581,8 @@ def compute_multimodal_completeness(
     - all modalities meet min_modality_completeness (if specified), AND
     - joint_completeness_rate meets min_joint_completeness (if specified).
     """
-    if not modality_masks:
-        raise ValueError("modality_masks must contain at least one modality")
+    if not isinstance(modality_masks, MappingABC) or not modality_masks:
+        raise ValueError("modality_masks must be a non-empty mapping of modality name to bool mask")
 
     min_mod_thr: Optional[float] = None
     if min_modality_completeness is not None:
@@ -587,8 +599,8 @@ def compute_multimodal_completeness(
     validated_masks: Dict[str, List[bool]] = {}
     expected_len: Optional[int] = None
     for name, raw_mask in modality_masks.items():
-        if not isinstance(name, str) or not name:
-            raise ValueError("modality names must be non-empty strings")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("modality names must be non-empty, non-whitespace strings")
         mask = _validate_bool_mask(raw_mask, f"modality_masks[{name!r}]")
         if expected_len is None:
             expected_len = len(mask)
