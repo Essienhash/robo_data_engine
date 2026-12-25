@@ -486,6 +486,14 @@ class TestAnomalyDetectionAndFiltering(unittest.TestCase):
         self.assertEqual(res_nf.anomaly_indices, [0, 2])
         self.assertTrue(math.isnan(res_nf.scores[1]) and math.isnan(res_nf.scores[3]))
 
+        # 6b. P3 score underflow guard: [1.0, -1.0, 1e-200, 0.0], threshold=1e-201
+        res_u = detect_anomalies_zscore([1.0, -1.0, 1e-200, 0.0], threshold=1e-201)
+        self.assertEqual(res_u.anomaly_indices, [0, 1, 2, 3])
+        self.assertGreater(res_u.scores[3], 0.0)
+        expected_s3 = (1e-200 / 4.0) / math.sqrt(0.5)
+        self.assertTrue(math.isclose(res_u.scores[3], expected_s3, rel_tol=1e-12, abs_tol=0.0))
+        self.assertTrue(math.isclose(res_u.scores[2], 3.0 * expected_s3, rel_tol=1e-12, abs_tol=0.0))
+
         # 7. Randomized cross-check against Fraction oracle + permutation invariance
         rng = random.Random(20260405)
         for _ in range(40):

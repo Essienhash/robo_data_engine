@@ -4,6 +4,19 @@
 
 ---
 
+## [v0.4.6] - 2026-12-25
+
+### E04 Z-score 分数开方前下溢修复
+- **预计算 `math.isqrt` 缩放分母** — `python/qa_pipeline/stats_and_anomaly.py`
+  - 将 `score = math.sqrt(_int_ratio_to_float(d_sq, v_sum))` 替换为循环外预计算 `isqrt_v = math.isqrt(v_sum << 108)` 与循环内 `_int_ratio_to_float(abs_d << 54, isqrt_v)`，彻底消除平方比值在开方前下溢为 `0.0`（或溢出为 `inf`）的问题。
+- **回归测试** — `python/tests/test_stats_and_anomaly.py`
+  - 新增 `[1.0, -1.0, 1e-200, 0.0]`（`threshold=1e-201`）用例，以相对误差 `rel_tol=1e-12` 校验索引 `2` 与 `3` 的非零分数。
+
+### 验证基线
+- 执行 `python3 -m unittest discover -s python/tests -v`：**13/13 测试全部通过**（`0.017s`）。
+- 执行 `ctest --test-dir build-tests --output-on-failure`：C++ CTest **9/9 套件全部通过**（`0.28s`）。
+- 执行 `git diff --check`：通过。
+
 ## [v0.4.5] - 2026-12-25
 
 ### E04 Z-score 精确整数分类与废弃辅助函数清理

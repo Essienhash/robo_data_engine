@@ -384,6 +384,11 @@ def detect_anomalies_zscore(
     lhs_scale = t_exact.denominator * t_exact.denominator
     rhs = t_exact.numerator * t_exact.numerator * v_sum
 
+    # Precompute sqrt(V) scaled by 2^54 using exact integer sqrt so |d| / sqrt(V)
+    # never underflows or overflows in float64 before taking the square root.
+    k_sqrt_shift = 54
+    isqrt_v = math.isqrt(v_sum << (2 * k_sqrt_shift)) if v_sum > 0 else 0
+
     scores: List[float] = []
     anomalies: List[int] = []
     finite_idx = 0
@@ -398,9 +403,13 @@ def detect_anomalies_zscore(
             is_anomaly = False
         else:
             d = n * units[finite_idx] - s
-            d_sq = d * d
-            score = math.sqrt(_int_ratio_to_float(d_sq, v_sum))
-            is_anomaly = d_sq * lhs_scale > rhs
+            if d == 0:
+                score = 0.0
+                is_anomaly = False
+            else:
+                abs_d = -d if d < 0 else d
+                score = _int_ratio_to_float(abs_d << k_sqrt_shift, isqrt_v)
+                is_anomaly = (d * d) * lhs_scale > rhs
 
         finite_idx += 1
         scores.append(score)
