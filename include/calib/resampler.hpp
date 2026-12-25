@@ -42,9 +42,12 @@ struct Quaternion {
     }
 
     Quaternion normalized() const {
+        if (!std::isfinite(w) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+            throw std::invalid_argument("quaternion components must be finite");
+        }
         const double n = norm();
-        if (!(n > 0.0)) {
-            throw std::invalid_argument("quaternion norm must be positive");
+        if (!std::isfinite(n) || !(n > 0.0)) {
+            throw std::invalid_argument("quaternion norm must be finite and positive");
         }
         return Quaternion{w / n, x / n, y / n, z / n};
     }
@@ -71,8 +74,42 @@ inline void validate_max_gap(int64_t max_gap_ns) {
     }
 }
 
+inline bool is_finite_value(double v) noexcept {
+    return std::isfinite(v);
+}
+
+template <size_t N>
+bool is_finite_value(const std::array<double, N>& v) noexcept {
+    for (double elem : v) {
+        if (!std::isfinite(elem)) return false;
+    }
+    return true;
+}
+
+inline bool is_finite_value(const std::vector<double>& v) noexcept {
+    for (double elem : v) {
+        if (!std::isfinite(elem)) return false;
+    }
+    return true;
+}
+
+inline bool is_finite_value(const Quaternion& q) noexcept {
+    return std::isfinite(q.w) && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) &&
+           std::isfinite(q.norm()) && q.norm() > 0.0;
+}
+
+template <typename T,
+          typename = std::enable_if_t<!std::is_same<std::decay_t<T>, double>::value &&
+                                      !std::is_same<std::decay_t<T>, std::vector<double>>::value &&
+                                      !std::is_same<std::decay_t<T>, Quaternion>::value>>
+bool is_finite_value(const T&) noexcept {
+    return true;
+}
+
+// 防溢出双边加权线性插值：避免 v1 - v0 在 -DBL_MAX / +DBL_MAX 时溢出为 ±inf
 inline double linear_blend(double v0, double v1, double alpha) noexcept {
-    return v0 + alpha * (v1 - v0);
+    if (v0 == v1) return v0;
+    return (1.0 - alpha) * v0 + alpha * v1;
 }
 
 template <size_t N>
@@ -81,7 +118,7 @@ std::array<double, N> linear_blend(const std::array<double, N>& v0,
                                    double alpha) noexcept {
     std::array<double, N> out{};
     for (size_t i = 0; i < N; ++i) {
-        out[i] = v0[i] + alpha * (v1[i] - v0[i]);
+        out[i] = linear_blend(v0[i], v1[i], alpha);
     }
     return out;
 }
@@ -94,7 +131,7 @@ inline std::vector<double> linear_blend(const std::vector<double>& v0,
     }
     std::vector<double> out(v0.size());
     for (size_t i = 0; i < v0.size(); ++i) {
-        out[i] = v0[i] + alpha * (v1[i] - v0[i]);
+        out[i] = linear_blend(v0[i], v1[i], alpha);
     }
     return out;
 }
@@ -131,6 +168,32 @@ ResampledSample<T> interpolate_linear(int64_t target_ts,
         return out;
     }
 
+    // 优先处理精确端点命中：已有原始采样，不受跨区间 max_gap_ns 限制
+    if (t1 == t0 || target_ts == t0) {
+        if (!detail::is_finite_value(v0)) {
+            out.is_valid = false;
+            out.quality = ResampleQuality::INVALID_GAP;
+            return out;
+        }
+        out.value = v0;
+        out.is_valid = true;
+        out.quality = ResampleQuality::RAW;
+        out.gap_ns = 0;
+        return out;
+    }
+    if (target_ts == t1) {
+        if (!detail::is_finite_value(v1)) {
+            out.is_valid = false;
+            out.quality = ResampleQuality::INVALID_GAP;
+            return out;
+        }
+        out.value = v1;
+        out.is_valid = true;
+        out.quality = ResampleQuality::RAW;
+        out.gap_ns = 0;
+        return out;
+    }
+
     const uint64_t gap = detail::safe_abs_diff(t1, t0);
     out.gap_ns = gap;
     if (gap > static_cast<uint64_t>(max_gap_ns)) {
@@ -139,23 +202,22 @@ ResampledSample<T> interpolate_linear(int64_t target_ts,
         return out;
     }
 
-    if (t1 == t0 || target_ts == t0) {
-        out.value = v0;
-        out.is_valid = true;
-        out.quality = ResampleQuality::RAW;
-        return out;
-    }
-    if (target_ts == t1) {
-        out.value = v1;
-        out.is_valid = true;
-        out.quality = ResampleQuality::RAW;
+    if (!detail::is_finite_value(v0) || !detail::is_finite_value(v1)) {
+        out.is_valid = false;
+        out.quality = ResampleQuality::INVALID_GAP;
         return out;
     }
 
     const double alpha = static_cast<double>(
         static_cast<long double>(detail::safe_abs_diff(target_ts, t0)) /
         static_cast<long double>(gap));
-    out.value = detail::linear_blend(v0, v1, alpha);
+    T blended = detail::linear_blend(v0, v1, alpha);
+    if (!detail::is_finite_value(blended)) {
+        out.is_valid = false;
+        out.quality = ResampleQuality::INVALID_GAP;
+        return out;
+    }
+    out.value = std::move(blended);
     out.is_valid = true;
     out.quality = ResampleQuality::INTERPOLATED;
     return out;
@@ -180,7 +242,7 @@ ResampledSample<T> zero_order_hold(int64_t target_ts,
 
     const uint64_t gap = detail::safe_abs_diff(target_ts, t0);
     out.gap_ns = gap;
-    if (gap > static_cast<uint64_t>(max_gap_ns)) {
+    if (gap > static_cast<uint64_t>(max_gap_ns) || !detail::is_finite_value(v0)) {
         out.is_valid = false;
         out.quality = ResampleQuality::INVALID_GAP;
         return out;
@@ -248,24 +310,38 @@ inline ResampledSample<Quaternion> interpolate_slerp(int64_t target_ts,
         return out;
     }
 
-    const uint64_t gap = detail::safe_abs_diff(t1, t0);
-    out.gap_ns = gap;
-    if (gap > static_cast<uint64_t>(max_gap_ns)) {
-        out.is_valid = false;
-        out.quality = ResampleQuality::INVALID_GAP;
-        return out;
-    }
-
+    // 优先处理精确端点命中
     if (t1 == t0 || target_ts == t0) {
+        if (!detail::is_finite_value(q0)) {
+            out.is_valid = false;
+            out.quality = ResampleQuality::INVALID_GAP;
+            return out;
+        }
         out.value = q0.normalized();
         out.is_valid = true;
         out.quality = ResampleQuality::RAW;
+        out.gap_ns = 0;
         return out;
     }
     if (target_ts == t1) {
+        if (!detail::is_finite_value(q1)) {
+            out.is_valid = false;
+            out.quality = ResampleQuality::INVALID_GAP;
+            return out;
+        }
         out.value = q1.normalized();
         out.is_valid = true;
         out.quality = ResampleQuality::RAW;
+        out.gap_ns = 0;
+        return out;
+    }
+
+    const uint64_t gap = detail::safe_abs_diff(t1, t0);
+    out.gap_ns = gap;
+    if (gap > static_cast<uint64_t>(max_gap_ns) ||
+        !detail::is_finite_value(q0) || !detail::is_finite_value(q1)) {
+        out.is_valid = false;
+        out.quality = ResampleQuality::INVALID_GAP;
         return out;
     }
 
@@ -359,9 +435,14 @@ public:
                 }
                 ResampledSample<T> raw;
                 raw.timestamp_ns = t;
-                raw.value = it->data;
-                raw.is_valid = true;
-                raw.quality = ResampleQuality::RAW;
+                if (!detail::is_finite_value(it->data)) {
+                    raw.is_valid = false;
+                    raw.quality = ResampleQuality::INVALID_GAP;
+                } else {
+                    raw.value = it->data;
+                    raw.is_valid = true;
+                    raw.quality = ResampleQuality::RAW;
+                }
                 raw.gap_ns = 0;
                 results.push_back(std::move(raw));
                 continue;

@@ -4,6 +4,20 @@
 
 ---
 
+## [v0.3.3] - 2026-12-25
+
+### D01–D05 端点优先级、防溢出插值与非有限值拦截修复
+- **P1 端点命中优先于 `max_gap_ns`** — `include/calib/resampler.hpp`
+  - 调整 `interpolate_linear` 与 `interpolate_slerp` 判断顺序：时间范围合法时优先返回精确命中的左右端点（`RAW`, `gap_ns = 0`），与 `TimeSeriesResampler::resample` 行为完全一致。
+- **P2 防溢出线性插值与非有限值拦截** — `include/calib/resampler.hpp`
+  - 标量、定长数组与动态数组线性插值改用防溢出双边加权公式 `(v0 == v1) ? v0 : ((1.0 - alpha) * v0 + alpha * v1)`，消除 `-DBL_MAX` 到 `+DBL_MAX` 中间减法溢出。
+  - 新增 `detail::is_finite_value` 并在所有插值/ZOH/重采样路径中将含 `NaN` / `±inf` 的输入统一拦截为 `is_valid = false, INVALID_GAP`；`Quaternion::normalized()` 同步增加有限性校验。
+- **回归测试与文档同步** — `tests/test_resampler.cpp`, `docs/api_reference.md`
+  - 补充 `gap == max_gap_ns` / `gap == max_gap_ns + 1`、大间隙端点命中、`-DBL_MAX..+DBL_MAX` 极值中点及标量/数组/向量/四元数 `NaN`/`±inf` 拒收测试。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **9/9 套件全部通过**（`calib.resampler`：`Checks: 47, Failures: 0`，总耗时 `2.20 sec`）。
+
 ## [v0.3.2] - 2026-12-25
 
 ### D01–D05 线性插值、ZOH、四元数 SLERP 与统一重采样

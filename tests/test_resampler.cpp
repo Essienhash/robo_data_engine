@@ -89,6 +89,61 @@ void test_d01_linear_and_d05_max_gap() {
         [&]() { (void)interpolate_linear(150, 100, std::vector<double>{1.0}, 200, q1, 200); },
         "D01 mismatched vector dimensions must throw");
 
+    // D05 精确边界：gap == max_gap_ns 有效，gap == max_gap_ns + 1 无效
+    const auto r_exact_gap = interpolate_linear<double>(50 * kMs, 0, 0.0, 100 * kMs, 10.0, 100 * kMs);
+    check(r_exact_gap.is_valid && r_exact_gap.quality == ResampleQuality::INTERPOLATED && near(r_exact_gap.value, 5.0),
+          "D05 gap == max_gap_ns is valid");
+    const auto r_over_gap = interpolate_linear<double>(50 * kMs, 0, 0.0, 100 * kMs + 1, 10.0, 100 * kMs);
+    check(!r_over_gap.is_valid && r_over_gap.quality == ResampleQuality::INVALID_GAP,
+          "D05 gap == max_gap_ns + 1 is rejected as INVALID_GAP");
+
+    // P1: 大间隙下精确命中左右端点必须返回 RAW（与批量重采样一致）
+    const auto r_large_left = interpolate_linear<double>(0, 0, 2.5, 100 * kMs, 8.5, 10 * kMs);
+    check(r_large_left.is_valid && r_large_left.quality == ResampleQuality::RAW &&
+          near(r_large_left.value, 2.5) && r_large_left.gap_ns == 0,
+          "P1 large gap exact left endpoint hit returns RAW");
+    const auto r_large_right = interpolate_linear<double>(100 * kMs, 0, 2.5, 100 * kMs, 8.5, 10 * kMs);
+    check(r_large_right.is_valid && r_large_right.quality == ResampleQuality::RAW &&
+          near(r_large_right.value, 8.5) && r_large_right.gap_ns == 0,
+          "P1 large gap exact right endpoint hit returns RAW");
+
+    // P2: 标量/数组/向量极值 (-DBL_MAX 与 +DBL_MAX) 防溢出插值
+    const double dmax = std::numeric_limits<double>::max();
+    const auto r_ext_scalar = interpolate_linear<double>(50, 0, -dmax, 100, dmax, 200);
+    check(r_ext_scalar.is_valid && std::isfinite(r_ext_scalar.value) && near(r_ext_scalar.value, 0.0),
+          "P2 scalar -DBL_MAX..+DBL_MAX midpoint does not overflow to inf");
+    const auto r_ext_same = interpolate_linear<double>(30, 0, dmax, 100, dmax, 200);
+    check(r_ext_same.is_valid && std::isfinite(r_ext_same.value) && r_ext_same.value == dmax,
+          "P2 scalar DBL_MAX..DBL_MAX stays finite");
+    const std::array<double, 2> ext_arr0 = {-dmax, dmax};
+    const std::array<double, 2> ext_arr1 = {dmax, dmax};
+    const auto r_ext_arr = interpolate_linear(50, 0, ext_arr0, 100, ext_arr1, 200);
+    check(r_ext_arr.is_valid && near(r_ext_arr.value[0], 0.0) && r_ext_arr.value[1] == dmax,
+          "P2 std::array extreme midpoint stays finite");
+    const std::vector<double> ext_vec0 = {-dmax, dmax};
+    const std::vector<double> ext_vec1 = {dmax, -dmax};
+    const auto r_ext_vec = interpolate_linear(50, 0, ext_vec0, 100, ext_vec1, 200);
+    check(r_ext_vec.is_valid && near(r_ext_vec.value[0], 0.0) && near(r_ext_vec.value[1], 0.0),
+          "P2 std::vector extreme midpoint stays finite");
+
+    // P2: 非有限输入 (NaN / +inf / -inf) 必须标记为 is_valid=false, INVALID_GAP
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    const double pinf = std::numeric_limits<double>::infinity();
+    const auto r_nan = interpolate_linear<double>(50, 0, qnan, 100, 1.0, 200);
+    check(!r_nan.is_valid && r_nan.quality == ResampleQuality::INVALID_GAP,
+          "P2 scalar NaN input rejected as INVALID_GAP");
+    const auto r_inf = interpolate_linear<double>(50, 0, 0.0, 100, pinf, 200);
+    check(!r_inf.is_valid && r_inf.quality == ResampleQuality::INVALID_GAP,
+          "P2 scalar +inf input rejected as INVALID_GAP");
+    const auto r_arr_nan = interpolate_linear(
+        50, 0, std::array<double, 2>{1.0, qnan}, 100, std::array<double, 2>{2.0, 3.0}, 200);
+    check(!r_arr_nan.is_valid && r_arr_nan.quality == ResampleQuality::INVALID_GAP,
+          "P2 std::array NaN element rejected as INVALID_GAP");
+    const auto r_vec_inf = interpolate_linear(
+        50, 0, std::vector<double>{1.0, -pinf}, 100, std::vector<double>{2.0, 3.0}, 200);
+    check(!r_vec_inf.is_valid && r_vec_inf.quality == ResampleQuality::INVALID_GAP,
+          "P2 std::vector -inf element rejected as INVALID_GAP");
+
     // 极值跨度防溢出（INT64_MIN 到 INT64_MAX 跨度超过 INT64_MAX，拒绝插值且无 UB）
     const auto r_ext = interpolate_linear<double>(
         0, std::numeric_limits<int64_t>::min(), 0.0,
@@ -156,6 +211,18 @@ void test_d04_quaternion_slerp() {
     check_throws_invalid_arg(
         []() { (void)slerp_quaternion(Quaternion{0, 0, 0, 0}, Quaternion{1, 0, 0, 0}, 0.5); },
         "D04 zero-norm quaternion must throw");
+
+    // P1 & P2: interpolate_slerp 大间隙端点命中返回 RAW，非有限四元数返回 INVALID_GAP
+    const auto s_left = interpolate_slerp(0, 0, q0, 1000, q1, 10);
+    check(s_left.is_valid && s_left.quality == ResampleQuality::RAW && s_left.gap_ns == 0,
+          "P1 SLERP large gap exact left endpoint returns RAW");
+    const auto s_right = interpolate_slerp(1000, 0, q0, 1000, q1, 10);
+    check(s_right.is_valid && s_right.quality == ResampleQuality::RAW && s_right.gap_ns == 0,
+          "P1 SLERP large gap exact right endpoint returns RAW");
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    const auto s_nan = interpolate_slerp(5, 0, Quaternion{qnan, 0, 0, 0}, 10, q1, 20);
+    check(!s_nan.is_valid && s_nan.quality == ResampleQuality::INVALID_GAP,
+          "P2 SLERP NaN quaternion rejected as INVALID_GAP");
 }
 
 // D03 统一时间序列重采样（30Hz 均匀目标时间轴 + 质量标签 + 异常边界）
