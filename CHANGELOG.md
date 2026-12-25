@@ -4,6 +4,20 @@
 
 ---
 
+## [v0.3.1] - 2026-12-25
+
+### C02/C03 极值跨度饱和、截距精度与正斜率约束修复
+- **C03 最终结果饱和修复（P1）** — `include/calib/clock_calibration.hpp`
+  - 新增 `detail::saturating_add_rounded_ld`，在 `anchor_y + delta` 的最终映射结果处执行无符号距离边界饱和，消除提前截断中间差值导致 `{INT64_MIN, INT64_MAX}` 恒等映射返回 `-1` 的问题。
+- **C02 纪元截距分解与正斜率校验（P2）** — `include/calib/clock_calibration.hpp`
+  - 将截距分解为 `(anchor_y - anchor_x) + (mean_v - a * mean_u) + (1 - a) * anchor_x`，在 64 位 `long double` 平台上保留 `1.7e18 ns` 处 `1 ns` 级截距精度。
+  - 拟合结果增加 `slope > 0` 校验，拒绝零斜率与负斜率输入并抛 `std::invalid_argument`（失败时不污染已拟合状态）。
+- **回归测试与文档同步** — `tests/test_clock_calibration.cpp`, `docs/api_reference.md`
+  - 补充 `{INT64_MIN, INT64_MAX}` 恒等极值映射、`1.7e18 + 1ns` 截距精度及零/负斜率拒收测试。
+
+### 验证基线
+- 执行 `./scripts/run_tests.sh`：CTest **8/8 套件全部通过**（`calib.clock_calibration`：`Checks: 24, Failures: 0`，总耗时 `4.06 sec`）。
+
 ## [v0.3.0] - 2026-12-23
 
 ### C01–C03 时钟偏移与漂移校准（Phase 3）

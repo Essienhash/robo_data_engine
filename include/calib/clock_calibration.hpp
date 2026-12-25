@@ -36,17 +36,34 @@ inline long double safe_signed_diff_ld(int64_t a, int64_t b) noexcept {
                     : -static_cast<long double>(abs_diff);
 }
 
-// 将 long double 饱和四舍五入转换为 int64_t
-inline int64_t saturating_round_to_int64(long double value) noexcept {
-    constexpr long double kMin = static_cast<long double>(std::numeric_limits<int64_t>::min());
-    constexpr long double kMax = static_cast<long double>(std::numeric_limits<int64_t>::max());
-    if (value <= kMin) {
-        return std::numeric_limits<int64_t>::min();
+// 将 anchor_y + delta_ld 的最终结果饱和四舍五入至 [INT64_MIN, INT64_MAX]：
+// 不对中间差值 delta_ld 提前截断为 int64_t，因此既保留 1.7e18 处的 1ns 精度，
+// 又能无损处理 INT64_MIN 到 INT64_MAX 的完整 2^64-1 跨度。
+inline int64_t saturating_add_rounded_ld(int64_t anchor_y, long double delta_ld) noexcept {
+    constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+    constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+    if (delta_ld >= 0.0L) {
+        const uint64_t max_add = static_cast<uint64_t>(kMax) - static_cast<uint64_t>(anchor_y);
+        if (delta_ld >= static_cast<long double>(max_add)) {
+            return kMax;
+        }
+        const uint64_t delta_u = static_cast<uint64_t>(std::floor(delta_ld + 0.5L));
+        if (delta_u >= max_add) {
+            return kMax;
+        }
+        return static_cast<int64_t>(static_cast<uint64_t>(anchor_y) + delta_u);
     }
-    if (value >= kMax) {
-        return std::numeric_limits<int64_t>::max();
+
+    const long double abs_delta = -delta_ld;
+    const uint64_t max_sub = static_cast<uint64_t>(anchor_y) - static_cast<uint64_t>(kMin);
+    if (abs_delta >= static_cast<long double>(max_sub)) {
+        return kMin;
     }
-    return static_cast<int64_t>(std::llround(value));
+    const uint64_t delta_u = static_cast<uint64_t>(std::floor(abs_delta + 0.5L));
+    if (delta_u >= max_sub) {
+        return kMin;
+    }
+    return static_cast<int64_t>(static_cast<uint64_t>(anchor_y) - delta_u);
 }
 
 // 默认可写时间戳访问器：支持 int64_t& 与 StampedSample<T>& 原地修改
@@ -156,6 +173,9 @@ public:
         }
 
         const long double slope_ld = sum_dx_dy / sum_dx2;
+        if (!(slope_ld > 0.0L)) {
+            throw std::invalid_argument("fitted clock slope must be positive");
+        }
 
         // 第三遍：计算拟合残差指标 rmse_ms 与 max_abs_error_ms
         long double sum_sq_err_ns2 = 0.0L;
@@ -180,10 +200,12 @@ public:
         slope_ld_ = slope_ld;
         is_fitted_ = true;
 
-        // 截距 b = (anchor_y + mean_v) - a * (anchor_x + mean_u)
+        // 分解截距 b = (anchor_y - anchor_x) + (mean_v - a * mean_u) + (1 - a) * anchor_x，
+        // 避免在 64 位 long double 平台上因 anchor_y 与 anchor_x 直接相减丢失 1ns 精度。
         const long double intercept_ld =
-            (static_cast<long double>(anchor_y) + mean_v) -
-            slope_ld * (static_cast<long double>(anchor_x) + mean_u);
+            detail::safe_signed_diff_ld(anchor_y, anchor_x) +
+            (mean_v - slope_ld * mean_u) +
+            (1.0L - slope_ld) * static_cast<long double>(anchor_x);
 
         result_.slope = static_cast<double>(slope_ld);
         result_.drift_ppm = static_cast<double>((slope_ld - 1.0L) * 1'000'000.0L);
@@ -207,15 +229,14 @@ public:
                    slave_proj, master_proj);
     }
 
-    // 将单个从设备时间戳映射到主时钟基准（防溢出饱和）
+    // 将单个从设备时间戳映射到主时钟基准（在最终结果处饱和防溢出，保留完整 2^64-1 跨度）
     int64_t transform(int64_t slave_ts) const {
         if (!is_fitted_) {
             throw std::logic_error("LinearClockCalibrator must be fitted before transform");
         }
         const long double dx = detail::safe_signed_diff_ld(slave_ts, anchor_x_) - mean_u_;
         const long double delta_from_anchor_y = mean_v_ + slope_ld_ * dx;
-        const int64_t delta_int = detail::saturating_round_to_int64(delta_from_anchor_y);
-        return detail::saturating_add_signed(anchor_y_, delta_int);
+        return detail::saturating_add_rounded_ld(anchor_y_, delta_from_anchor_y);
     }
 
     bool is_fitted() const noexcept { return is_fitted_; }

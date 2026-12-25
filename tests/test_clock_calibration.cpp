@@ -59,9 +59,27 @@ void test_l1_boundaries_and_overflow() {
         [&]() { (void)cal.fit(std::vector<int64_t>{50, 50, 50}, std::vector<int64_t>{10, 20, 30}); },
         "L1: identical slave_ts (sum dx^2 == 0) must throw std::invalid_argument");
 
-    // C01 饱和防溢出验证
+    // P2: 零斜率与负斜率必须拒绝，且保持未拟合状态
+    check_throws<std::invalid_argument>(
+        [&]() { (void)cal.fit(std::vector<int64_t>{10, 20, 30}, std::vector<int64_t>{100, 100, 100}); },
+        "L1: zero slope (constant master_ts) must throw std::invalid_argument");
+    check_throws<std::invalid_argument>(
+        [&]() { (void)cal.fit(std::vector<int64_t>{10, 20, 30}, std::vector<int64_t>{300, 200, 100}); },
+        "L1: negative slope (reversing master_ts) must throw std::invalid_argument");
+    check(!cal.is_fitted(), "L1: failed fit must not mark calibrator as fitted");
+
+    // P1: 恒等时钟极值跨度映射验证（不得在中间差值处提前饱和为 -1）
     const int64_t kMax = std::numeric_limits<int64_t>::max();
     const int64_t kMin = std::numeric_limits<int64_t>::min();
+    LinearClockCalibrator identity_cal;
+    const auto id_res = identity_cal.fit(
+        std::vector<int64_t>{kMin, kMax}, std::vector<int64_t>{kMin, kMax});
+    check(std::abs(id_res.slope - 1.0) < 1e-12 &&
+          identity_cal.transform(kMin) == kMin &&
+          identity_cal.transform(kMax) == kMax,
+          "L1 P1: identity fit on {INT64_MIN, INT64_MAX} preserves full 2^64-1 span in transform");
+
+    // C01 饱和防溢出验证
     check(apply_fixed_offset(kMax, 100) == kMax, "L1 C01: INT64_MAX + 100 saturates to INT64_MAX");
     check(apply_fixed_offset(kMin, -100) == kMin, "L1 C01: INT64_MIN - 100 saturates to INT64_MIN");
     check(apply_fixed_offset(-1, kMin) == kMin, "L1 C01: -1 + INT64_MIN saturates to INT64_MIN");
@@ -160,6 +178,20 @@ void test_l3_t08_clock_drift_and_epoch_precision() {
           "T08 epoch: anchored centering keeps sub-nanosecond precision at 1.7e18 ns");
     check(std::abs(epoch_cal.transform(epoch_slave[60].timestamp_ns) - epoch_master[60].timestamp_ns) <= 1,
           "T08 epoch: transform at 1.7e18 ns is accurate within 1 ns");
+
+    // P2: 纪元时间戳 +1ns 截距精度验证（即使在 64-bit long double 平台上也不丢失 1ns）
+    const std::vector<int64_t> epoch_1ns_slave = {
+        kEpochBase, kEpochBase + 1'000'000'000LL, kEpochBase + 2'000'000'000LL
+    };
+    const std::vector<int64_t> epoch_1ns_master = {
+        kEpochBase + 1, kEpochBase + 1'000'000'001LL, kEpochBase + 2'000'000'001LL
+    };
+    LinearClockCalibrator one_ns_cal;
+    const auto one_ns_res = one_ns_cal.fit(epoch_1ns_slave, epoch_1ns_master);
+    check(std::abs(one_ns_res.slope - 1.0) < 1e-12 &&
+          std::abs(one_ns_res.offset_ns - 1.0) < 1e-9 &&
+          one_ns_cal.transform(epoch_1ns_slave[2]) == epoch_1ns_master[2],
+          "T08 P2: epoch + 1ns preserves exact 1.0 ns intercept on 64-bit long double platforms");
 }
 
 } // namespace

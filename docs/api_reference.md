@@ -232,8 +232,8 @@ struct SyncStats {
   - `ClockCalibrationResult fit(slave_ts, master_ts, slave_proj = {}, master_proj = {})`（支持迭代器区间与容器双重载）：
     - 先相对首样本锚点 `(x0, y0)` 做整数平移，再按均值中心化计算 $a = \frac{\sum dx \cdot dy}{\sum dx^2}$ 与截距 $b$，在 Unix 纳秒纪元时间戳（`~1.7e18 ns`）下仍保持亚纳秒级拟合精度。
     - 返回 `ClockCalibrationResult { slope, drift_ppm, offset_ns, rmse_ms, max_abs_error_ms, sample_count }`。
-    - 长度不等、样本数 `< 2` 或所有 `slave_ts` 相同（$\sum dx^2 = 0$）时抛出 `std::invalid_argument`。
-  - `int64_t transform(int64_t slave_ts) const`：将从设备时间戳映射至主时钟基准（饱和防溢出）；未调用 `fit()` 前调用抛出 `std::logic_error`。
+    - 长度不等、样本数 `< 2`、所有 `slave_ts` 相同（$\sum dx^2 = 0$）或拟合斜率 `slope <= 0`（要求时钟正向运行）时抛出 `std::invalid_argument`，且保持原拟合状态不变。
+  - `int64_t transform(int64_t slave_ts) const`：在最终结果处执行饱和防溢出，保留 `INT64_MIN` 至 `INT64_MAX` 完整 $2^{64}-1$ 跨度；未调用 `fit()` 前调用抛出 `std::logic_error`。
 
 ---
 
