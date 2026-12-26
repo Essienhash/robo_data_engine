@@ -79,6 +79,9 @@ class PipelineConfig:
     bridge_short_gaps: bool = False
     anomaly_modalities: Tuple[str, ...] = ("joint_state",)
     range_modalities: Tuple[str, ...] = ("joint_state",)
+    modality_ranges: Optional[Mapping[str, Tuple[float, float]]] = None
+    precomputed_blurry_indices: Optional[Tuple[int, ...]] = None
+    precomputed_bad_exposure_indices: Optional[Tuple[int, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -183,6 +186,19 @@ def _validate_config(cfg: PipelineConfig) -> None:
         raise ValueError("config.blur_threshold must be >= 0")
     _require_bool(cfg.require_unique_source, "config.require_unique_source")
     _require_bool(cfg.bridge_short_gaps, "config.bridge_short_gaps")
+    if cfg.modality_ranges is not None:
+        if not isinstance(cfg.modality_ranges, MappingABC):
+            raise ValueError("config.modality_ranges must be a mapping")
+        for mod_name, bounds in cfg.modality_ranges.items():
+            if not isinstance(mod_name, str) or not mod_name.strip():
+                raise ValueError("config.modality_ranges keys must be non-empty strings")
+            bseq = _require_ordered_seq(bounds, f"config.modality_ranges[{mod_name!r}]")
+            if len(bseq) != 2:
+                raise ValueError(f"config.modality_ranges[{mod_name!r}] must have 2 bounds (min, max)")
+            lo = _require_finite_float(bseq[0], f"config.modality_ranges[{mod_name!r}][0]")
+            hi = _require_finite_float(bseq[1], f"config.modality_ranges[{mod_name!r}][1]")
+            if lo > hi:
+                raise ValueError(f"config.modality_ranges[{mod_name!r}] min must be <= max")
 
 
 def _validate_qa_metadata(raw_qa: object) -> Dict[str, Any]:
@@ -417,6 +433,28 @@ def run_episode_pipeline(
                 blurry_indices.append(frame_idx)
             if exp_rep.is_bad_exposure:
                 bad_exposure_indices.append(frame_idx)
+    if cfg.precomputed_blurry_indices is not None:
+        for i, raw_idx in enumerate(
+            _require_ordered_seq(cfg.precomputed_blurry_indices, "config.precomputed_blurry_indices")
+        ):
+            idx = _require_builtin_int(raw_idx, f"config.precomputed_blurry_indices[{i}]")
+            if idx < 0 or idx >= total_frames:
+                raise ValueError(
+                    f"config.precomputed_blurry_indices[{i}] out of bounds for [0, {total_frames})"
+                )
+            blurry_indices.append(idx)
+    if cfg.precomputed_bad_exposure_indices is not None:
+        for i, raw_idx in enumerate(
+            _require_ordered_seq(
+                cfg.precomputed_bad_exposure_indices, "config.precomputed_bad_exposure_indices"
+            )
+        ):
+            idx = _require_builtin_int(raw_idx, f"config.precomputed_bad_exposure_indices[{i}]")
+            if idx < 0 or idx >= total_frames:
+                raise ValueError(
+                    f"config.precomputed_bad_exposure_indices[{i}] out of bounds for [0, {total_frames})"
+                )
+            bad_exposure_indices.append(idx)
     blurry_indices = sorted(set(blurry_indices))
     bad_exposure_indices = sorted(set(bad_exposure_indices))
 
@@ -444,10 +482,15 @@ def run_episode_pipeline(
         gap_set = {idx for idx, q in enumerate(raw_qualities) if q == "INVALID_GAP"}
         unexpected_non_finite = [idx for idx in num_rep.invalid_indices if idx not in gap_set]
 
-        # E07: physical range (only on configured modalities; ignore expected missing gaps)
+        # E07: physical range (per-modality override takes precedence over global range_modalities)
         range_rep: Optional[RangeCheckReport] = None
         outlier_set = set()
-        if mod_name in cfg.range_modalities:
+        if cfg.modality_ranges is not None and mod_name in cfg.modality_ranges:
+            mod_min, mod_max = cfg.modality_ranges[mod_name]
+            range_rep = check_physical_range(values, min_limit=mod_min, max_limit=mod_max)
+            outlier_set.update(range_rep.below_min_indices)
+            outlier_set.update(range_rep.above_max_indices)
+        elif mod_name in cfg.range_modalities:
             range_rep = check_physical_range(
                 values, min_limit=cfg.physical_min, max_limit=cfg.physical_max
             )

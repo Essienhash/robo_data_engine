@@ -23,13 +23,24 @@
 ### 4. Python 离线数据质检与片段构建（`python/qa_pipeline/`）
 - **E01–E03 / E07–E09**（`stats_and_anomaly.py`）：纯 Python 标准库零依赖实现，涵盖均值/方差/标准差、P50/P95/P99 百分位数、中位数、物理范围阈值检测、NaN/Inf 有效性检查、一阶差分与变化率跳跃检测。
 - **E04–E06 / E10–E11 & T09 对比评估**（`stats_and_anomaly.py`）：Z-score、IQR、MAD 三种异常检测与量化对比（召回率、误报率、漏报率、F1），以及滑动均值滤波、EMA 滤波与阶跃相位延迟估算。
-- **F01–F07 有效片段提取与多模态质检**（`episode_builder.py`）：提供逐帧质量位掩码与来源校验（F05）、缺失区间检测（F02）、有效片段提取与短缺口桥接（F01）、多模态完整率与必需模态准入（F04）。F03 支持状态机及关节速度静止检测两种 Episode 切分模式，F06 使用 4 邻域 Laplacian 方差检测模糊，F07 使用灰度均值及暗/亮像素比例检测曝光异常。
+- **F01–F07 有效片段提取与多模态质检**（`episode_builder.py`、`pipeline_runner.py`）：提供逐帧质量位掩码与来源校验（F05）、缺失区间检测（F02）、有效片段提取与短缺口桥接（F01）、多模态完整率与必需模态准入（F04）、F03 状态机/速度 Episode 切分、F06 Laplacian 模糊检测与 F07 曝光异常检测。
+
+### 5. 真实数据集实战验证：EuRoC MAV（`include/adapters/`、`tools/euroc_eval.cpp`、`python/qa_pipeline/euroc_*.py`）
+- **C++ ETH ASL 适配与评测**（`euroc_loader.hpp`、`euroc_metrics.hpp`、`euroc_eval`）：按表头解析 `cam0`/`cam1`/`imu0`/`state_groundtruth_estimate0`（直读 `int64_t` 纳秒无浮点中转），输出 A01–A06 时间质量、B01/B02/B03 公平吞吐加速比、B05 半开区间 `[t_i, t_i+1)` IMU 窗、B07 严格 vs 相机锚定双口径覆盖率、C01–C03 实验 A（配对趋势）与实验 B（可控偏移/漂移 70/30 外推恢复）、D01/D04 双折留一位姿插值误差（mm / deg）。
+- **Python 零依赖 PNG 解码与报告生成**（`euroc_png.py`、`euroc_eval_runner.py`）：纯标准库 8-bit 灰度 PNG 解码（Filter 0–4 + CRC + 防解压炸弹保护）、抽帧视觉质检覆盖率统计、GT 速度迟滞状态机（F03 运动 Episode 切分）与一键 Markdown 评测报告。
 
 F03 输出半开区间 `[start_idx, end_idx)`。同时提供状态和速度时以状态机为准，可通过 `trim_trailing_idle=True` 修剪尾部静止帧。速度回退模式使用各关节绝对速度的最大值判定静止。F06 使用内部像素，要求图像至少为 3×3，方差超出浮点范围时抛出 `OverflowError`。F07 支持非空矩形有限数值图像，暗/亮像素阈值包含等号。
 
 ## 快速构建与测试
 
-### 一键运行全量 L1–L4 全链路验证（22 个 CTest 套件 + 61 项 Python 测试）
+### 一键运行 EuRoC MAV 评测（默认 `euroc_mini` 离线夹具，或传入真实 `mav0/` 路径）
+```bash
+./scripts/run_euroc_eval.sh --mini
+# 真实数据集示例（将下载数据置于 /data/ 下，已被 .gitignore 忽略）：
+./scripts/run_euroc_eval.sh --mav0 data/euroc/MH_01_easy/mav0 --sequence MH_01_easy --image-stride 10 --max-images 100
+```
+
+### 一键运行全量 L1–L4 全链路验证（24 个 CTest 套件 + 66 项 Python 测试）
 ```bash
 ./scripts/run_pipeline_validation.sh
 # 或按级别/故障编号单独运行 CTest（--no-tests=error 防止空集合静默通过）：

@@ -5,8 +5,10 @@ cmake-build-*/
 
 docs/
 
-# Test outputs
+# Test outputs & large real-world datasets (root-anchored so tests/fixtures/**/data/ stays tracked)
 test-reports/
+/data/
+/datasets/
 
 # macOS
 .DS_Store

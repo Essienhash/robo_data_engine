@@ -4,6 +4,28 @@
 
 ---
 
+## [v0.8.0] - 2026-12-26
+
+### Phase 7 Step 1：EuRoC MAV 公开数据集实战适配与全链路评测流水线
+- **C++ ETH ASL 解析器与指标库** — `include/adapters/euroc_loader.hpp`、`include/adapters/euroc_metrics.hpp`、`tools/euroc_eval.cpp`
+  - 实现按表头识别字段的零依赖 ASL CSV 解析器（`cam0` / 可选 `cam1` / `imu0` / 自动识别 `state_groundtruth_estimate0`、`vicon0`、`leica0`），时间戳直接解析为 `int64_t`（禁止经 `double` 中转），严格校验列数、CRLF、科学计数法、有限值与单位四元数。
+  - 实现 A01–A06 时间质量（明确 RMS 相对标称周期偏差口径、保留 A06 恢复前后统计与 A05 峰值滑窗丢帧率）；B01/B02/B03 公平吞吐对拍（输出一致校验 + 多次中位耗时与加速比）；B05 半开区间 `[t_i, t_i+1)` 帧间 IMU 窗；B06 双目匹配；B07 严格覆盖率（`StrictAllAdvance + MaxCardinality`）与相机锚定/GT 插值覆盖率分开统计。
+  - 实现 C01–C03 **实验 A**（原始时间戳配对趋势，显式标注非硬件漂移）与 **实验 B**（可控正/负/零偏移与漂移注入，局部时间锚点 `t0`，70% 校准集拟合 + 30% 独立外推验证集残差）。
+  - 实现 D01/D04 **双折留一位姿插值一致性实验**（Fold A 偶→奇、Fold B 奇→偶，仅统计左右均有有效邻居的样本，输出欧氏位置误差 mm 与测地线姿态误差 deg 的 mean/P50/P95/P99/max/RMSE 及 D05 拒绝数）。
+  - 导出严格遵循 `schema_version: 1` 的 `pipeline.json`（IMU 六轴按轴拆分、附带 `camera_filenames` 与 `gt_velocities`）及独立专项 `metrics.json`。
+- **Python 零依赖 PNG 解码、F03 速度迟滞适配与报告生成器** — `python/qa_pipeline/euroc_png.py`、`python/qa_pipeline/euroc_eval_runner.py`、`python/qa_pipeline/pipeline_runner.py`、`python/qa_pipeline/__init__.py`
+  - 实现纯标准库 8-bit 非隔行灰度 PNG 解码器（支持签名、IHDR、多 IDAT 拼接、CRC32、有界 zlib 解压防炸弹、Filter 0–4、IEND，遇到非灰度/高位深/隔行/损坏 CRC/超尺寸严格抛 `ValueError`）。
+  - `PipelineConfig` 新增向后兼容的按模态量程 `modality_ranges` 与流式预计算视觉缺陷入口；`euroc_eval_runner.py` 实现 GT 3D 线速度迟滞状态机（`velocities_to_motion_states` 复用 F03 状态机，产出“运动 Episode”）、抽帧视觉质检覆盖率统计（显式区分未评估帧）、IMU 六轴独立诊断表及 Markdown 评测报告渲染。
+- **离线微缩夹具、测试、脚本与忽略规则** — `tests/fixtures/euroc_mini/mav0/`、`tests/test_euroc_loader.cpp`、`python/tests/test_euroc_pipeline.py`、`scripts/run_euroc_eval.sh`、`CMakeLists.txt`、`.github/workflows/ci.yml`、`.gitignore`、`README.md`
+  - 新增严格遵循 ETH ASL 格式的 `euroc_mini` 离线回归夹具（51 帧双目 + 500 帧 IMU 含 1 帧已知丢包 + 461 帧 GT 含首尾缺口与平滑运动曲线 + 51 张覆盖 Filter 0–4 的 16×16 灰度 PNG），`.gitignore` 采用根锚定 `/data/` 与 `/datasets/` 防止误忽略夹具图像。
+  - 新增 CTest `euroc.loader` 与 `euroc.pipeline`（总计 24 个 CTest 套件）及 5 组 Python EuRoC 单元测试（总计 66 项 Python 测试），新增一键评测脚本 `scripts/run_euroc_eval.sh`。
+
+### 验证基线
+- `./scripts/run_euroc_eval.sh --mini`：**通过**（`passed_gate=True`，`checked_imgs=6/51`，`episodes=1`，报告：`test-reports/euroc-euroc_mini-20261226-230443/report.md`）。
+- `ctest --test-dir build-tests --no-tests=error --output-on-failure`：**24/24 套件全部通过**（`0.44s`）。
+- `python3 -m unittest discover -s python/tests -v`（`ROBO_REQUIRE_HARNESS=1`）：**66/66 测试全部通过**（`0.095s`）。
+- `git diff --check`：通过。
+
 ## [v0.7.1] - 2026-12-26
 
 ### 全链路评审修复：Episode 硬切断对齐、同步元数据准入、CMake 严格门禁与 L3 模块补全

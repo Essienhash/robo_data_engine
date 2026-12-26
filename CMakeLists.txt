@@ -72,6 +72,21 @@ if(BUILD_TESTING)
     set_tests_properties(calib.resampler PROPERTIES LABELS "unit;calib;resampler;L1;L2")
 
     # ==========================================
+    # Phase 7: EuRoC MAV ASL 适配器与真实数据评测工具
+    # ==========================================
+    add_executable(euroc_eval tools/euroc_eval.cpp)
+    target_link_libraries(euroc_eval PRIVATE robo_sync)
+
+    add_executable(euroc_loader_tests tests/test_euroc_loader.cpp)
+    target_link_libraries(euroc_loader_tests PRIVATE robo_sync)
+    add_test(
+        NAME euroc.loader
+        COMMAND euroc_loader_tests
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    set_tests_properties(euroc.loader PROPERTIES LABELS "unit;euroc;L1;L2")
+
+    # ==========================================
     # L3 / L4 全链路故障注入与端到端验证（T01-T11 + COMBO）
     # ==========================================
     add_executable(pipeline_harness tests/integration/pipeline_harness.cpp)
@@ -108,6 +123,17 @@ if(BUILD_TESTING)
             pipeline.L4.e2e PROPERTIES
             LABELS "integration;L4;T01;T02;T03;T04;T05;T06;T07;T08;T09;T10;T11;COMBO"
             ENVIRONMENT "ROBO_PIPELINE_HARNESS=$<TARGET_FILE:pipeline_harness>;ROBO_REQUIRE_HARNESS=1"
+        )
+
+        add_test(
+            NAME euroc.pipeline
+            COMMAND ${Python3_EXECUTABLE} -m unittest python/tests/test_euroc_pipeline.py -v
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+        set_tests_properties(
+            euroc.pipeline PROPERTIES
+            LABELS "integration;euroc;L3"
+            ENVIRONMENT "ROBO_EUROC_EVAL=$<TARGET_FILE:euroc_eval>;ROBO_REQUIRE_HARNESS=1"
         )
     endif()
 endif()
