@@ -33,6 +33,30 @@ from .euroc_eval_runner import (
     velocities_to_motion_states,
 )
 from .euroc_png import DecodedGray8Image, decode_gray8_png, decode_gray8_png_bytes
+from .lerobot_audit import (
+    ALL_REASON_CODES,
+    BALANCED_BLOCKING_REASONS,
+    STRICT_BLOCKING_REASONS,
+    ChannelConstraint,
+    LeRobotAuditConfig,
+    LeRobotAuditResult,
+    LeRobotEpisodeAudit,
+    StaticRatioBreakdown,
+    default_6dof_arm_constraints,
+    run_lerobot_audit,
+)
+from .lerobot_loader import (
+    LeRobotDatasetMeta,
+    LeRobotEpisodeData,
+    LeRobotEpisodeMeta,
+    load_lerobot_dataset_meta,
+    load_lerobot_episode,
+)
+from .mp4_inspector import (
+    Mp4AuditResult,
+    audit_mp4_container,
+    build_synthetic_mp4_container_bytes,
+)
 from .pipeline_runner import (
     SUPPORTED_SCHEMA_VERSION,
     ModalityPipelineResult,
@@ -119,5 +143,23 @@ __all__ = [
     "render_euroc_markdown_report",
     "run_episode_pipeline",
     "run_euroc_evaluation",
+    "run_lerobot_audit",
     "velocities_to_motion_states",
+    "ALL_REASON_CODES",
+    "BALANCED_BLOCKING_REASONS",
+    "STRICT_BLOCKING_REASONS",
+    "ChannelConstraint",
+    "LeRobotAuditConfig",
+    "LeRobotAuditResult",
+    "LeRobotDatasetMeta",
+    "LeRobotEpisodeAudit",
+    "LeRobotEpisodeData",
+    "LeRobotEpisodeMeta",
+    "Mp4AuditResult",
+    "StaticRatioBreakdown",
+    "audit_mp4_container",
+    "build_synthetic_mp4_container_bytes",
+    "default_6dof_arm_constraints",
+    "load_lerobot_dataset_meta",
+    "load_lerobot_episode",
 ]

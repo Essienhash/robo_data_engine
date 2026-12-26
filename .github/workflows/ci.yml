@@ -35,5 +35,6 @@ jobs:
         env:
           ROBO_PIPELINE_HARNESS: ${{ github.workspace }}/build-ci/pipeline_harness
           ROBO_EUROC_EVAL: ${{ github.workspace }}/build-ci/euroc_eval
+          ROBO_LEROBOT_EVAL: ${{ github.workspace }}/build-ci/lerobot_eval
           ROBO_REQUIRE_HARNESS: "1"
         run: python3 -m unittest discover -s python/tests -v

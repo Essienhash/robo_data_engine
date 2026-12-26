@@ -72,7 +72,7 @@ if(BUILD_TESTING)
     set_tests_properties(calib.resampler PROPERTIES LABELS "unit;calib;resampler;L1;L2")
 
     # ==========================================
-    # Phase 7: EuRoC MAV ASL 适配器与真实数据评测工具
+    # Phase 7: EuRoC MAV ASL & LeRobot v2.0/v2.1 适配器与评测工具
     # ==========================================
     add_executable(euroc_eval tools/euroc_eval.cpp)
     target_link_libraries(euroc_eval PRIVATE robo_sync)
@@ -85,6 +85,18 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )
     set_tests_properties(euroc.loader PROPERTIES LABELS "unit;euroc;L1;L2")
+
+    add_executable(lerobot_eval tools/lerobot_eval.cpp)
+    target_link_libraries(lerobot_eval PRIVATE robo_sync)
+
+    add_executable(lerobot_metrics_tests tests/test_lerobot_metrics.cpp)
+    target_link_libraries(lerobot_metrics_tests PRIVATE robo_sync)
+    add_test(
+        NAME lerobot.metrics
+        COMMAND lerobot_metrics_tests
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    set_tests_properties(lerobot.metrics PROPERTIES LABELS "unit;lerobot;L1;L2")
 
     # ==========================================
     # L3 / L4 全链路故障注入与端到端验证（T01-T11 + COMBO）
@@ -134,6 +146,17 @@ if(BUILD_TESTING)
             euroc.pipeline PROPERTIES
             LABELS "integration;euroc;L3"
             ENVIRONMENT "ROBO_EUROC_EVAL=$<TARGET_FILE:euroc_eval>;ROBO_REQUIRE_HARNESS=1"
+        )
+
+        add_test(
+            NAME lerobot.pipeline
+            COMMAND ${Python3_EXECUTABLE} -m unittest python/tests/test_lerobot_pipeline.py -v
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+        set_tests_properties(
+            lerobot.pipeline PROPERTIES
+            LABELS "integration;lerobot;L3"
+            ENVIRONMENT "ROBO_LEROBOT_EVAL=$<TARGET_FILE:lerobot_eval>;ROBO_REQUIRE_HARNESS=1"
         )
     endif()
 endif()

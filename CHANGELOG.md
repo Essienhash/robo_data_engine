@@ -4,6 +4,28 @@
 
 ---
 
+## [v0.9.0] - 2026-12-27
+
+### Phase 7 Step 2：LeRobot v2.0/v2.1 具身数据集适配、容器级 MP4 审计与两级训练准入流水线
+- **C++ 核心时间质量与 D02 因果重采样桥接** — `include/adapters/lerobot_metrics.hpp`、`tools/lerobot_eval.cpp`、`tests/test_lerobot_metrics.cpp`
+  - 实现严格单 Episode 隔离的 `evaluate_lerobot_episode`（流式 NDJSON 契约 `schema_version: 1`，零 `NaN`/`Inf` 输出）：复用 A01–A05 时间质量与滑窗丢帧率，在均匀 `fps` 目标网格上并行执行 **D01 线性插值**（`observation.state`）与 **D02 零阶保持 ZOH**（`action`）+ D05 最大间隔保护。
+  - 实现 `verify_zoh_causality` 严格因果断言，验证 $j=\max\{i:t_i\le t_{\text{target}}\}$、首帧前 `INVALID_GAP`、超 `max_gap_ns` 拒绝陈旧保持、重复时间戳确定性取末值、非有限输入拦截及跨 Episode 零泄漏。
+- **Python 零依赖 ISO-BMFF MP4 容器审计器** — `python/qa_pipeline/mp4_inspector.py`
+  - 纯标准库实现非碎片化 MP4 容器级审计（报告显式标注 `container_only`，不宣称像素解码验证）：识别 `hdlr=vide` 视频轨（兼容多轨音视频），支持 32/64 位 box、`mdhd`（v0/v1）、`stts`/`stsz` 采样数交叉校验、`stsc`/`stco`/`co64` 与 `mdat` 偏移边界校验及 `ctts` 识别；对 `moof`/`mvex` 碎片化 MP4、`elst` 与 `stz2` 显式返回 `UNSUPPORTED`，同时输出 $|T_{\text{video}} - L/\text{fps}|$、`L/fps`、`(L-1)/fps` 与表格时间跨度。
+- **LeRobot v2.0/v2.1 加载器与分级准入审计引擎** — `python/qa_pipeline/lerobot_loader.py`、`python/qa_pipeline/lerobot_audit.py`、`python/qa_pipeline/__init__.py`
+  - 正式支持 LeRobot v2.1/v2.0 元数据校验（拒绝 v3.0 并给出明确说明、模板路径防目录逃逸校验、区分 `recorded_timestamp` 与 `logical_frame_index`、区分 `episodes_stats.jsonl` 与 v2.0 全局 `stats.json`）；支持纯标准库 `.jsonl`/`.csv` 中间格式及可选 `pyarrow` 真实 `.parquet` 读取。
+  - 实现逐维 `ChannelConstraint`（E07 物理限位、E08 非有限拦截、E09 变化率支持角度环绕 `angle_wrap` 与离散夹爪 `is_discrete` 并区分普通尖峰与严重/持续尖峰）、原始 Episode 统计与 `episodes_stats.jsonl` 交叉核验、基于状态速度的静止占比拆解（首/尾/内部/总占比）以及 F01–F05 有效片段提取。
+  - 实现 `balanced`（默认）/ `strict` / `custom` 三种准入策略与两级准入（Episode 级白名单/隔离清单 + Dataset 级可用 Episode 比例与可用帧比例双口径门禁），输出 `audit_manifest.json` 与 `report.md`。
+- **离线回归夹具、测试、脚本与 CI** — `tests/fixtures/lerobot_mini/`、`python/tests/test_lerobot_pipeline.py`、`scripts/run_lerobot_audit.sh`、`CMakeLists.txt`、`.github/workflows/ci.yml`、`README.md`
+  - 新增 4-Episode LeRobot v2.1 离线夹具（`ep0` 正常、`ep1` 动作尖峰+100ms 断流+尾部发呆、`ep2` NaN+超限+MP4 帧数错位、`ep3` 时间回退+统计漂移），注册 CTest `lerobot.metrics` 与 `lerobot.pipeline`（总计 26 个 CTest 套件）及 6 组 Python 单元测试（总计 73 项 Python 测试）。
+
+### 验证基线
+- `ctest --test-dir build-tests --no-tests=error --output-on-failure`：**26/26 套件全部通过**（`0.61s`）。
+- `ROBO_REQUIRE_HARNESS=1 python3 -m unittest discover -s python/tests -v`：**73/73 测试全部通过**（`0.176s`）。
+- `./scripts/run_lerobot_audit.sh --mini`（`balanced`）：**通过**（`passed_gate=True`，`accepted=[0, 1]`，`quarantined=[2, 3]`，可用帧 `59.4%`，报告：`test-reports/lerobot-lerobot_mini-20261227-014802/report.md`）。
+- `./scripts/run_lerobot_audit.sh --mini --policy strict`：**通过**（`passed_gate=False`，`accepted=[0]`，`quarantined=[1, 2, 3]`，报告：`test-reports/lerobot-lerobot_mini-20261227-014803/report.md`）。
+- `git diff --check`：通过。
+
 ## [v0.8.1] - 2026-12-27
 
 ### EuRoC 真实数据集复盘优化：B07 并列最小时间戳修复、全序列均匀视觉抽检与带噪时钟扰动实验
