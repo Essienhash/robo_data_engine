@@ -43,6 +43,7 @@ from .lerobot_audit import (
     LeRobotEpisodeAudit,
     StaticRatioBreakdown,
     default_6dof_arm_constraints,
+    default_pusht_2d_constraints,
     run_lerobot_audit,
 )
 from .lerobot_loader import (
@@ -160,6 +161,7 @@ __all__ = [
     "audit_mp4_container",
     "build_synthetic_mp4_container_bytes",
     "default_6dof_arm_constraints",
+    "default_pusht_2d_constraints",
     "load_lerobot_dataset_meta",
     "load_lerobot_episode",
 ]

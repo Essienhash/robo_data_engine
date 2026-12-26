@@ -22,6 +22,7 @@ from python.qa_pipeline import (  # noqa: E402
     audit_mp4_container,
     build_synthetic_mp4_container_bytes,
     default_6dof_arm_constraints,
+    default_pusht_2d_constraints,
     load_lerobot_dataset_meta,
     load_lerobot_episode,
     run_lerobot_audit,
@@ -47,7 +48,7 @@ class TestMp4ContainerInspector(unittest.TestCase):
     def test_valid_multitrack_64bit_and_ctts_containers(self):
         with tempfile.TemporaryDirectory(prefix="robo_mp4_ok_") as tmp_s:
             tmp = Path(tmp_s)
-            # Multi-track (audio + video), 64-bit largesize boxes + co64 + ctts
+            # Multi-track (audio + video), 64-bit largesize boxes + co64 + ctts + identity elst
             mp4 = tmp / "multi64.mp4"
             mp4.write_bytes(
                 build_synthetic_mp4_container_bytes(
@@ -56,6 +57,7 @@ class TestMp4ContainerInspector(unittest.TestCase):
                     include_audio_track=True,
                     use_64bit_boxes=True,
                     include_ctts=True,
+                    include_identity_elst=True,
                 )
             )
             res = audit_mp4_container(mp4, expected_frame_count=30, fps=30.0, tabular_span_s=29.0 / 30.0)
@@ -63,6 +65,7 @@ class TestMp4ContainerInspector(unittest.TestCase):
             self.assertEqual(res.audit_scope, "container_only")
             self.assertEqual(res.video_frame_count, 30)
             self.assertTrue(res.has_ctts)
+            self.assertTrue(res.has_identity_elst)
             self.assertAlmostEqual(res.video_duration_s or 0.0, 1.0, places=6)
             self.assertAlmostEqual(res.expected_duration_full_s or 0.0, 1.0, places=6)
             self.assertAlmostEqual(res.expected_duration_span_s or 0.0, 29.0 / 30.0, places=6)
@@ -369,6 +372,12 @@ class TestLeRobotMiniEndToEnd(unittest.TestCase):
             self.assertEqual(res_all_q.usable_episode_ratio, 0.0)
             self.assertFalse(res_all_q.passed_gate, "zero accepted episodes must never pass dataset gate")
             self.assertIn("MISSING_LIMITS", res_all_q.episodes[0].reason_codes)
+
+            # Verify PushT 2D preset shape and physical bounds
+            ps, pa = default_pusht_2d_constraints()
+            self.assertEqual(len(ps), 2)
+            self.assertEqual(len(pa), 2)
+            self.assertEqual((ps[0].min_limit, ps[0].max_limit), (0.0, 512.0))
 
 
 if __name__ == "__main__":

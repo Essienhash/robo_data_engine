@@ -4,6 +4,25 @@
 
 ---
 
+## [v0.9.1] - 2026-12-27
+
+### 真实 LeRobot 数据集（`lerobot/pusht` 206 Episodes / 25,650 帧）实战适配与验证
+- **MP4 容器审计兼容 FFmpeg 恒等编辑表（Identity `edts/elst`）** — `python/qa_pipeline/mp4_inspector.py`、`python/tests/test_lerobot_pipeline.py`
+  - 真实 `lerobot/pusht` 全部 206 个 AV1 MP4 均携带 FFmpeg 默认生成的单条恒等编辑表（`entry_count=1, media_time=0, rate=1.0, seg_dur == video_dur`）。
+  - 新增 `mvhd` timescale 与 `elst`（v0/v1）解析：严格验证为无延迟、无裁剪、1.0 倍速的单条恒等 `elst` 时放行并记录 `has_identity_elst=True`；多段、非零 `media_time`、非 1.0 倍速或裁剪时长的 `elst` 继续严格返回 `UNSUPPORTED`。补充恒等 vs 非恒等 `elst` 单元测试。
+- **新增 PushT 2D 物理限位预设与大规模报告精简渲染** — `python/qa_pipeline/lerobot_audit.py`、`python/qa_pipeline/__init__.py`、`scripts/run_lerobot_audit.sh`、`.gitignore`
+  - 新增 `default_pusht_2d_constraints()`（2D `[0, 512]` px 画布范围，`max_abs_rate=600 px/s`，`severe_abs_rate=1800 px/s`，`static_speed_eps=5.0 px/s`）与 `--preset none|6dof|pusht` 参数；`run_lerobot_audit.sh` 支持自动优先使用局部 `.venv/bin/python`（或 `PYTHON_BIN`）读取真实 `.parquet`；`.gitignore` 新增 `/.venv/`。
+  - 当数据集超过 30 条 Episode 时，`report.md` 自动聚焦展示全部隔离/告警 Episode 及前 10 条清洁样本（全量明细完整保留在 `audit_manifest.json`）。
+
+### 验证基线
+- `ctest --test-dir build-tests --no-tests=error --output-on-failure`：**26/26 套件全部通过**。
+- `python3`（零依赖）与 `.venv/bin/python`（含 `pyarrow 27.0.0`）全量单测：**73/73 项均全部通过**。
+- 真实 `lerobot/pusht`（206 Episodes / 25,650 帧 / 206 个真实 Parquet + 206 个真实 AV1 MP4，全程耗时 ~3s）：
+  - `mp4_OK = 206/206`（`container_only`，`has_identity_elst=True`）、`episodes_stats.jsonl` 交叉核验 `MATCHED = 206/206`、C++ `zoh_causality_verified = 206/206`（0 回退、0 丢帧、检出 `float32` 时间戳 `~1.5 µs` 量化尾数）。
+  - `balanced` 策略：`passed_gate=True`，可用 Episode `205/206 (99.51%)`，可用帧 `25472/25650 (99.31%)`，25 条快速鼠标操作告警（`ACTION_RATE_SPIKE`），精准隔离含 3 次尖峰的 `Episode 116`（`SEVERE_ACTION_RATE_SPIKE`）→ `test-reports/lerobot-pusht-20261227-024907/report.md`。
+  - `strict` 策略：`passed_gate=False`，可用 Episode `180/206 (87.38%)`，隔离全部 26 条含动作尖峰轨迹 → `test-reports/lerobot-pusht-20261227-024910/report.md`。
+- `git diff --check`：通过。
+
 ## [v0.9.0] - 2026-12-27
 
 ### Phase 7 Step 2：LeRobot v2.0/v2.1 具身数据集适配、容器级 MP4 审计与两级训练准入流水线

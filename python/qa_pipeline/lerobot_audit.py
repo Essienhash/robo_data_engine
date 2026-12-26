@@ -448,7 +448,7 @@ def _check_channel_limits_and_rates(
 def _render_lerobot_markdown_report(result: LeRobotAuditResult, meta: LeRobotDatasetMeta) -> str:
     lines: List[str] = []
     lines.append(f"# LeRobot 具身数据集准入审计报告（`{Path(result.dataset_root).name}`）\n")
-    lines.append(f"- 审计版本：`v0.9.0` | 数据集版本：`{result.dataset_version}` | 表格格式：`{result.data_format}`")
+    lines.append(f"- 审计版本：`v0.9.1` | 数据集版本：`{result.dataset_version}` | 表格格式：`{result.data_format}`")
     lines.append(f"- 采样率：`{meta.fps:.2f} Hz` | 视频模式：`{result.video_mode}`（审计口径：**`{result.video_audit_scope}`**，仅校验 ISO-BMFF 容器结构/帧数/时长，不代表像素级可解码验证）")
     lines.append(f"- 准入策略：`{result.policy}`")
     lines.append(
@@ -472,11 +472,20 @@ def _render_lerobot_markdown_report(result: LeRobotAuditResult, meta: LeRobotDat
     lines.append("")
 
     lines.append("## 2. 逐 Episode 审计明细（A01–A05 / D01–D02–D05 / E07–E09 / MP4 / F01–F05）\n")
+    if len(result.episodes) > 30:
+        flagged = [e for e in result.episodes if e.status != "PASS" or e.warnings]
+        clean_head = [e for e in result.episodes if e.status == "PASS" and not e.warnings][:10]
+        shown_eps = sorted({e.episode_index: e for e in (flagged + clean_head)}.values(), key=lambda x: x.episode_index)
+        lines.append(
+            f"> 注：数据集共 `{len(result.episodes)}` 条 Episode，下表展示全部异常/告警 Episode（`{len(flagged)}` 条）及前 `{len(clean_head)}` 条全清洁样本；完整全量明细请见同目录 `audit_manifest.json`。\n"
+        )
+    else:
+        shown_eps = list(result.episodes)
     lines.append(
         "| Ep | 状态 | 帧数 | 有效率 | 重采样有效率 | ZOH 拒插 | 因果校验 | 静止占比 (总/首/尾/内) | MP4 (`container_only`) | 统计校验 | 阻断原因 | 告警 |"
     )
     lines.append("|---:|---|---:|---:|---:|---:|---|---:|---|---|---|---|")
-    for ep in result.episodes:
+    for ep in shown_eps:
         sr = ep.static_ratios
         static_str = (
             f"{sr.total_static_ratio * 100:.1f}% "
@@ -494,11 +503,16 @@ def _render_lerobot_markdown_report(result: LeRobotAuditResult, meta: LeRobotDat
     lines.append("")
 
     lines.append("## 3. 可用白名单与候选有效片段（F01）\n")
-    lines.append(f"- **Accepted Episodes**：`{list(result.accepted_episodes)}`")
+    if len(result.accepted_episodes) <= 30:
+        lines.append(f"- **Accepted Episodes**：`{list(result.accepted_episodes)}`")
+    else:
+        lines.append(
+            f"- **Accepted Episodes**：共 `{len(result.accepted_episodes)}` 条（首尾示例：`{list(result.accepted_episodes[:5])} ... {list(result.accepted_episodes[-5:])}`，完整列表见 `audit_manifest.json`）"
+        )
     lines.append(
         f"- **Quarantined Episodes**：`{[q['episode_index'] for q in result.quarantined_episodes]}`\n"
     )
-    for ep in result.episodes:
+    for ep in shown_eps:
         lines.append(
             f"- Episode `{ep.episode_index}` (`{ep.status}`, timestamp=`{ep.timestamp_source}`): "
             f"valid_segments=`{[list(s) for s in ep.valid_segments]}`"
@@ -580,6 +594,7 @@ def run_lerobot_audit(
                     "duration_error_full_s": vres.duration_error_full_s,
                     "tabular_span_s": vres.tabular_span_s,
                     "has_ctts": vres.has_ctts,
+                    "has_identity_elst": vres.has_identity_elst,
                 }
                 if cfg.require_video_audit:
                     if vres.status == "MISSING":
@@ -752,7 +767,7 @@ def run_lerobot_audit(
 
     manifest: Dict[str, Any] = {
         "schema_version": 1,
-        "version": "v0.9.0",
+        "version": "v0.9.1",
         "dataset_root": str(dataset_root),
         "dataset_version": meta.codebase_version,
         "data_format": meta.data_format,
@@ -882,6 +897,19 @@ def default_6dof_arm_constraints() -> Tuple[Tuple[ChannelConstraint, ...], Tuple
     return state_c, action_c
 
 
+def default_pusht_2d_constraints() -> Tuple[Tuple[ChannelConstraint, ...], Tuple[ChannelConstraint, ...]]:
+    """Physical constraints for the 2D PushT workspace (512x512 px canvas, 10 Hz)."""
+    state_c = (
+        ChannelConstraint("agent_x", "px", 0.0, 512.0, 600.0, 1800.0),
+        ChannelConstraint("agent_y", "px", 0.0, 512.0, 600.0, 1800.0),
+    )
+    action_c = (
+        ChannelConstraint("target_x", "px", 0.0, 512.0, 600.0, 1800.0),
+        ChannelConstraint("target_y", "px", 0.0, 512.0, 600.0, 1800.0),
+    )
+    return state_c, action_c
+
+
 def _cli() -> int:
     parser = argparse.ArgumentParser(description="LeRobot v2.0/v2.1 embodied dataset QA & admission auditor")
     parser.add_argument("--dataset", required=True, type=Path)
@@ -890,15 +918,25 @@ def _cli() -> int:
     parser.add_argument("--policy", choices=("balanced", "strict"), default="balanced")
     parser.add_argument("--min-usable-episode-ratio", type=float, default=0.50)
     parser.add_argument("--min-usable-frame-ratio", type=float, default=0.50)
+    parser.add_argument("--preset", choices=("none", "6dof", "pusht"), default="none")
     parser.add_argument("--use-default-6dof-limits", action="store_true")
     parser.add_argument("--cpp-eval", type=Path, default=None)
     args = parser.parse_args()
 
-    state_c, action_c = default_6dof_arm_constraints() if args.use_default_6dof_limits else (None, None)
+    preset = "6dof" if args.use_default_6dof_limits and args.preset == "none" else args.preset
+    static_eps = 1e-2
+    if preset == "6dof":
+        state_c, action_c = default_6dof_arm_constraints()
+    elif preset == "pusht":
+        state_c, action_c = default_pusht_2d_constraints()
+        static_eps = 5.0  # 0.5 px per 0.1s frame on 512x512 PushT canvas
+    else:
+        state_c, action_c = None, None
     cfg = LeRobotAuditConfig(
         policy=args.policy,
         min_usable_episode_ratio=args.min_usable_episode_ratio,
         min_usable_frame_ratio=args.min_usable_frame_ratio,
+        static_speed_eps=static_eps,
         state_constraints=state_c,
         action_constraints=action_c,
         cpp_eval_binary=args.cpp_eval,

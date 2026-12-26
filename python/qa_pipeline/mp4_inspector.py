@@ -36,6 +36,7 @@ class Mp4AuditResult:
     tabular_span_s: Optional[float] = None
     has_ctts: bool = False
     has_mdat: bool = False
+    has_identity_elst: bool = False
     video_track_count: int = 0
 
 
@@ -130,6 +131,51 @@ def _parse_mdhd(fp: BinaryIO, box: _Box) -> Tuple[int, int]:
     if timescale == 0:
         raise _Mp4FormatError("mdhd timescale must be > 0")
     return timescale, duration
+
+
+def _parse_mvhd_timescale(fp: BinaryIO, box: _Box) -> int:
+    payload_len = box.end - box.data_start
+    if payload_len < 4:
+        raise _Mp4FormatError("truncated mvhd box")
+    fp.seek(box.data_start)
+    version = _read_exact(fp, 1)[0]
+    _read_exact(fp, 3)
+    if version == 0:
+        if payload_len < 20:
+            raise _Mp4FormatError("truncated mvhd v0 box")
+        _ctime, _mtime, timescale, _duration = struct.unpack(">IIII", _read_exact(fp, 16))
+    elif version == 1:
+        if payload_len < 32:
+            raise _Mp4FormatError("truncated mvhd v1 box")
+        _ctime, _mtime, timescale, _duration = struct.unpack(">QQIQ", _read_exact(fp, 28))
+    else:
+        raise _Mp4UnsupportedError(f"unsupported mvhd version {version}")
+    if timescale == 0:
+        raise _Mp4FormatError("mvhd timescale must be > 0")
+    return timescale
+
+
+def _parse_elst_entries(fp: BinaryIO, box: _Box) -> List[Tuple[int, int, int, int]]:
+    payload_len = box.end - box.data_start
+    if payload_len < 8:
+        raise _Mp4FormatError("truncated elst box")
+    fp.seek(box.data_start)
+    version = _read_exact(fp, 1)[0]
+    _read_exact(fp, 3)
+    (entry_count,) = struct.unpack(">I", _read_exact(fp, 4))
+    if entry_count > MAX_TABLE_ENTRIES:
+        raise _Mp4FormatError("elst entry_count exceeds resource limit")
+    stride = 12 if version == 0 else (20 if version == 1 else 0)
+    if stride == 0:
+        raise _Mp4UnsupportedError(f"unsupported elst version {version}")
+    if payload_len < 8 + entry_count * stride:
+        raise _Mp4FormatError("truncated elst table entries")
+    fmt = ">IiHH" if version == 0 else ">QqHH"
+    entries: List[Tuple[int, int, int, int]] = []
+    for _ in range(entry_count):
+        seg_dur, media_time, rate_int, rate_frac = struct.unpack(fmt, _read_exact(fp, stride))
+        entries.append((seg_dur, media_time, rate_int, rate_frac))
+    return entries
 
 
 def _parse_hdlr_type(fp: BinaryIO, box: _Box) -> bytes:
@@ -288,7 +334,10 @@ def audit_mp4_container(
             if any(b.box_type == b"mvex" for b in moov_children):
                 raise _Mp4UnsupportedError("fragmented_mp4_mvex")
 
-            video_tracks: List[Tuple[int, int, int, int, bool]] = []
+            mvhd_list = [b for b in moov_children if b.box_type == b"mvhd"]
+            mvhd_timescale = _parse_mvhd_timescale(fp, mvhd_list[0]) if mvhd_list else None
+
+            video_tracks: List[Tuple[int, int, int, int, bool, bool]] = []
             for trak in (b for b in moov_children if b.box_type == b"trak"):
                 trak_children = _iter_boxes(fp, trak.data_start, trak.end, counter, depth=2)
                 mdia_list = [b for b in trak_children if b.box_type == b"mdia"]
@@ -300,11 +349,10 @@ def audit_mp4_container(
                 if not hdlr_list or _parse_hdlr_type(fp, hdlr_list[0]) != b"vide":
                     continue
 
-                # Check unsupported edit list on the video track
+                elst_boxes: List[_Box] = []
                 for edts in (b for b in trak_children if b.box_type == b"edts"):
                     edts_children = _iter_boxes(fp, edts.data_start, edts.end, counter, depth=3)
-                    if any(b.box_type == b"elst" for b in edts_children):
-                        raise _Mp4UnsupportedError("edit_list_elst")
+                    elst_boxes.extend(b for b in edts_children if b.box_type == b"elst")
 
                 mdhd_list = [b for b in mdia_children if b.box_type == b"mdhd"]
                 if not mdhd_list:
@@ -336,6 +384,27 @@ def audit_mp4_container(
                         f"stts sample count ({stts_count}) != stsz sample count ({stsz_count})"
                     )
 
+                # Allow FFmpeg's standard single-entry identity edit list (no delay/trim/rate change);
+                # reject any non-identity edit list as UNSUPPORTED.
+                has_identity_elst = False
+                if elst_boxes:
+                    vid_dur_check = stts_duration / timescale
+                    elst_tol = max(1e-3, 0.5 / fps)
+                    for eb in elst_boxes:
+                        entries = _parse_elst_entries(fp, eb)
+                        if len(entries) != 1 or mvhd_timescale is None:
+                            raise _Mp4UnsupportedError("non_identity_edit_list_elst")
+                        seg_dur, media_time, rate_int, rate_frac = entries[0]
+                        seg_dur_s = seg_dur / mvhd_timescale
+                        if (
+                            media_time != 0
+                            or rate_int != 1
+                            or rate_frac != 0
+                            or abs(seg_dur_s - vid_dur_check) > elst_tol
+                        ):
+                            raise _Mp4UnsupportedError("non_identity_edit_list_elst")
+                    has_identity_elst = True
+
                 for stsc in (b for b in stbl_children if b.box_type == b"stsc"):
                     _validate_stsc(fp, stsc)
                 for stco in (b for b in stbl_children if b.box_type == b"stco"):
@@ -347,12 +416,14 @@ def audit_mp4_container(
                         fp, co64, is_64bit=True, file_size=file_size, mdat_ranges=mdat_ranges
                     )
 
-                video_tracks.append((stsz_count, timescale, stts_duration, mdhd_duration, has_ctts))
+                video_tracks.append(
+                    (stsz_count, timescale, stts_duration, mdhd_duration, has_ctts, has_identity_elst)
+                )
 
             if not video_tracks:
                 raise _Mp4FormatError("no video track (hdlr=vide) found in moov")
 
-            frame_count, timescale, stts_dur, mdhd_dur, has_ctts = video_tracks[0]
+            frame_count, timescale, stts_dur, mdhd_dur, has_ctts, has_identity_elst = video_tracks[0]
             vid_dur_s = stts_dur / timescale
             mdhd_dur_s = mdhd_dur / timescale
             dur_err_full = abs(vid_dur_s - exp_full_s)
@@ -381,6 +452,7 @@ def audit_mp4_container(
                     tabular_span_s=tabular_span_s,
                     has_ctts=has_ctts,
                     has_mdat=has_mdat,
+                    has_identity_elst=has_identity_elst,
                     video_track_count=len(video_tracks),
                 )
 
@@ -399,6 +471,7 @@ def audit_mp4_container(
                 tabular_span_s=tabular_span_s,
                 has_ctts=has_ctts,
                 has_mdat=has_mdat,
+                has_identity_elst=has_identity_elst,
                 video_track_count=len(video_tracks),
             )
     except _Mp4UnsupportedError as exc:
@@ -438,6 +511,7 @@ def build_synthetic_mp4_container_bytes(
     include_audio_track: bool = False,
     include_moof: bool = False,
     include_elst: bool = False,
+    include_identity_elst: bool = False,
     use_stz2: bool = False,
     use_64bit_boxes: bool = False,
     include_ctts: bool = False,
@@ -480,7 +554,12 @@ def build_synthetic_mp4_container_bytes(
 
         trak_children = mdia
         if is_video and include_elst:
-            elst = _pack_box(b"elst", struct.pack(">IIIII", 0, 1, total_dur, 0, 0x00010000))
+            # Non-identity edit list (non-zero media_time trim/offset)
+            elst = _pack_box(b"elst", struct.pack(">IIIiHH", 0, 1, total_dur, 100, 1, 0))
+            trak_children = _pack_box(b"edts", elst) + trak_children
+        elif is_video and include_identity_elst:
+            # Standard FFmpeg single-entry identity edit list (media_time=0, rate=1.0)
+            elst = _pack_box(b"elst", struct.pack(">IIIiHH", 0, 1, total_dur, 0, 1, 0))
             trak_children = _pack_box(b"edts", elst) + trak_children
         return _pack_box(b"trak", trak_children, use_64bit_size=use_64bit_boxes)
 
