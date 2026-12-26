@@ -23,7 +23,7 @@ PY_LOG="$BUILD_DIR/validation_python_all.log"
 OVERALL_EXIT=0
 
 echo "=== [1/5] Configure & Build ==="
-if ! cmake -S "$ROOT_DIR" -B "$BUILD_DIR" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release; then
+if ! cmake -S "$ROOT_DIR" -B "$BUILD_DIR" -DBUILD_TESTING=ON -DROBO_REQUIRE_PYTHON_TESTS=ON -DCMAKE_BUILD_TYPE=Release; then
     echo "CMake configure failed"
     exit 1
 fi
@@ -34,21 +34,21 @@ fi
 
 echo "=== [2/5] L1 / L2 C++ Unit Suites ==="
 L12_STATUS="PASS"
-if ! ctest --test-dir "$BUILD_DIR" -L unit --output-on-failure 2>&1 | tee "$L12_LOG"; then
+if ! ctest --test-dir "$BUILD_DIR" -L unit --no-tests=error --output-on-failure 2>&1 | tee "$L12_LOG"; then
     L12_STATUS="FAIL"
     OVERALL_EXIT=1
 fi
 
 echo "=== [3/5] L3 C++ Fault Injection Suites (T01-T11 + COMBO) ==="
 L3_STATUS="PASS"
-if ! ctest --test-dir "$BUILD_DIR" -L L3 --output-on-failure 2>&1 | tee "$L3_LOG"; then
+if ! ctest --test-dir "$BUILD_DIR" -L L3 --no-tests=error --output-on-failure 2>&1 | tee "$L3_LOG"; then
     L3_STATUS="FAIL"
     OVERALL_EXIT=1
 fi
 
 echo "=== [4/5] L4 End-to-End C++ -> JSON -> Python Pipeline ==="
 L4_STATUS="PASS"
-if ! ctest --test-dir "$BUILD_DIR" -L L4 --output-on-failure --verbose 2>&1 | tee "$L4_LOG"; then
+if ! ctest --test-dir "$BUILD_DIR" -L L4 --no-tests=error --output-on-failure --verbose 2>&1 | tee "$L4_LOG"; then
     L4_STATUS="FAIL"
     OVERALL_EXIT=1
 fi

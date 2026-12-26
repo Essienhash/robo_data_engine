@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)   # 最低兼容版本
+cmake_minimum_required(VERSION 3.17)   # 最低兼容版本（支持 ctest --no-tests=error）
 project(robo_data_engine LANGUAGES CXX) # 项目名、语言
 
 set(CMAKE_CXX_STANDARD 17)
@@ -92,7 +92,12 @@ if(BUILD_TESTING)
         endif()
     endforeach()
 
-    find_package(Python3 COMPONENTS Interpreter QUIET)
+    option(ROBO_REQUIRE_PYTHON_TESTS "Require Python3 interpreter to register L4 E2E CTest" ON)
+    if(ROBO_REQUIRE_PYTHON_TESTS)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    else()
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+    endif()
     if(Python3_Interpreter_FOUND)
         add_test(
             NAME pipeline.L4.e2e

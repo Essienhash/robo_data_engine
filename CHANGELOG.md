@@ -4,6 +4,30 @@
 
 ---
 
+## [v0.7.1] - 2026-12-26
+
+### 全链路评审修复：Episode 硬切断对齐、同步元数据准入、CMake 严格门禁与 L3 模块补全
+- **F03 Episode 与有效片段 / 准入门槛严格对齐** — `python/qa_pipeline/pipeline_runner.py`
+  - 新增 `_intersect_episodes_with_valid_segments`，将原始 F03 状态机边界与 F01 `valid_segments` 求交并裁剪无效端点，确保 Episode 绝不跨越硬切断或输出完全落于缺口内的无效段；桥接模式下 `min_episode_frames` 严格统计**有效帧数**而非索引跨度。
+  - `passed_gate == False` 时强制输出 `episodes = []`，同时在 `PipelineReport` 末尾保留 `raw_episodes` 与 `sync_gate_passed` 供诊断。
+- **JSON 元数据契约校验、同步门禁与配置解耦** — `python/qa_pipeline/pipeline_runner.py`
+  - 彻底移除 `run_episode_pipeline` 对 `payload["expected"]` 的依赖；`PipelineConfig` 新增 `required_modalities`、`min_episode_frames`、`min_sync_match_rate`（`None` 关闭）、`min_multi_stream_groups`（`None` 关闭），显式入参 `required_modalities` 优先于配置，两者均为 `None` 时不施加额外必需模态限制。
+  - `schema_version: 1` 强制校验 `qa`、`calibration`、`sync` 的字段完整性、类型与值域（拒绝 `bool` 冒充整数、`NaN`/`Inf`、负计数、`slope <= 0` 及越界比例），并将 `sync_gate_passed` 纳入最终 `passed_gate`。
+- **C++ Harness 补齐 A05 & B01/B02/B05/B06 真实调用与统一 B07 覆盖率口径** — `tests/integration/pipeline_harness.cpp`
+  - 统一 `sync.match_rate = multi_stream_groups / target_timestamps_ns.size()`（全部 12 个场景基于真实 B07 输出，补齐 T05 与 COMBO 的真实多路匹配数）。
+  - 真实接入并断言 **A05 `SlidingWindowStats`**（基于真实相邻间隔生成丢帧标记，T05 在 300 ms 断流仍在 50 帧窗口内时断言 `local_drop_rate > 0` 且恢复后归 `0`）、**B01/B02/B03 三者精确一致性**（T01/T02）、**B05 `TimeWindowMatcher`**（T01 邻域与 T05 断流空窗）及 **B06 `OneToOneBatchMatcher`**（T01 与 T07 校准前后）。
+- **CMake 3.17 与防静默空测试保护** — `CMakeLists.txt`、`scripts/run_pipeline_validation.sh`、`.github/workflows/ci.yml`
+  - 将最低 CMake 版本提升至 `3.17`（匹配 `--no-tests=error`）；新增 `ROBO_REQUIRE_PYTHON_TESTS`（默认 `ON`）在缺失 Python3 时于配置期直接失败；脚本与 CI 全部 `ctest` 命令追加 `--no-tests=error`。
+- **L4 与契约回归测试扩展** — `python/tests/test_pipeline_e2e.py`、`tests/integration/VALIDATION_MATRIX.md`、`README.md`
+  - 新增通用不变量 `_assert_episode_segment_consistency` 覆盖全部 12 个 L4 场景，并补齐缺口内 Episode 丢弃、桥接片段按有效帧过滤、`required_modalities` 优先级、`expected` 删除/篡改无关性、同步门槛等号边界与非法元数据校验等回归测试。
+
+### 验证基线
+- `./scripts/run_pipeline_validation.sh`：**全部通过**（报告：`test-reports/pipeline-validation-20261226-224052.md`）。
+- `ctest --test-dir build-tests --no-tests=error --output-on-failure`：**22/22 套件全部通过**（`0.29s`，L3 共 62 项量化断言全部通过）。
+- `python3 -m unittest discover -s python/tests -v`（`ROBO_REQUIRE_HARNESS=1`）：**61/61 测试全部通过**（`0.081s`）。
+- 负路径验证：`ROBO_REQUIRE_PYTHON_TESTS=ON` 禁 Python 配置失败通过；空 L4 下 `ctest -L L4 --no-tests=error` 非零退出通过。
+- `git diff --check`：通过。
+
 ## [v0.7.0] - 2026-12-26
 
 ### 全链路流水线串联、T01–T11 + COMBO 故障注入与 L1–L4 四级验证

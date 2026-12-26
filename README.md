@@ -29,13 +29,13 @@ F03 输出半开区间 `[start_idx, end_idx)`。同时提供状态和速度时�
 
 ## 快速构建与测试
 
-### 一键运行全量 L1–L4 全链路验证（22 个 CTest 套件 + 57 项 Python 测试）
+### 一键运行全量 L1–L4 全链路验证（22 个 CTest 套件 + 61 项 Python 测试）
 ```bash
 ./scripts/run_pipeline_validation.sh
-# 或按级别/故障编号单独运行 CTest：
-ctest --test-dir build-tests -L L1 --output-on-failure
-ctest --test-dir build-tests -L L3 --output-on-failure
-ctest --test-dir build-tests -L L4 --output-on-failure --verbose
+# 或按级别/故障编号单独运行 CTest（--no-tests=error 防止空集合静默通过）：
+ctest --test-dir build-tests -L L1 --no-tests=error --output-on-failure
+ctest --test-dir build-tests -L L3 --no-tests=error --output-on-failure
+ctest --test-dir build-tests -L L4 --no-tests=error --output-on-failure --verbose
 ```
 
 ### 一键运行基础 C++ CTest 与 Python 单元测试

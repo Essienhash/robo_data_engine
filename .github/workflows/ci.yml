@@ -20,13 +20,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure
-        run: cmake -S . -B build-ci -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build-ci -DBUILD_TESTING=ON -DROBO_REQUIRE_PYTHON_TESTS=ON -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
         run: cmake --build build-ci --parallel 2
 
       - name: Run CTest (L1-L4)
-        run: ctest --test-dir build-ci --output-on-failure --verbose
+        run: ctest --test-dir build-ci --no-tests=error --output-on-failure --verbose
 
       - name: Run Demo
         run: ./build-ci/main
