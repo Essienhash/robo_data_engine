@@ -4,6 +4,27 @@
 
 ---
 
+## [v0.7.0] - 2026-12-26
+
+### 全链路流水线串联、T01–T11 + COMBO 故障注入与 L1–L4 四级验证
+- **C++ 跨平台故障注入器与全链路 Harness** — `tests/integration/fault_injection.hpp`、`tests/integration/pipeline_harness.cpp`
+  - 自实现跨平台确定性 `SplitMix64` 随机数发生器（消除 libstdc++ / libc++ 分布差异），覆盖 **T01–T11** 全部单故障场景及 **COMBO** 多故障组合场景（同时注入 T02+T04+T05+T08+T09）。
+  - 串联 `A01–A06 → C01–C03 → D01–D05 → B01–B07`，在 `--check` 模式下执行 50 项 L3 量化断言，并在 `--out DIR` 模式下导出 `schema_version: 1` 的 JSON 数据契约。
+- **Python 端到端流水线执行器与 L4 验收套件** — `python/qa_pipeline/pipeline_runner.py`、`python/qa_pipeline/__init__.py`、`python/tests/test_pipeline_e2e.py`
+  - 新增纯函数 `run_episode_pipeline(payload, config) -> PipelineReport`，严格校验 `schema_version: 1` 契约并依次执行 `E08/E07/E06 → F06/F07 → F05(require_unique_source) → F04(required_modalities) → F02/F01 → F03`。
+  - 新增 `TestPipelineJsonContract`（无 C++ 依赖的 JSON 契约校验）与 `TestPipelineL4EndToEnd`（覆盖 T01–T11 + COMBO 12 组端到端测试；默认找不到二进制时跳过，CI/CTest 下通过 `ROBO_REQUIRE_HARNESS=1` 强制失败防静默跳过）。
+- **CMake L1–L4 / T01–T11 标签、一键脚本与 CI** — `CMakeLists.txt`、`scripts/run_pipeline_validation.sh`、`.github/workflows/ci.yml`
+  - 为原有 9 个单元测试补充 `L1;L2` 标签，新增 12 个 `pipeline.L3.*` 与 1 个 `pipeline.L4.e2e` CTest 目标（共 22 个 CTest 套件），支持按级别（`-L L1`..`-L L4`）与故障编号（`-L T05`）灵活筛选。
+  - 新增 `scripts/run_pipeline_validation.sh` 一键构建、执行四级验证并生成 `test-reports/pipeline-validation-*.md` 矩阵报告；同步更新 GitHub Actions CI 工作流。
+- **验证矩阵与首页导航** — `tests/integration/VALIDATION_MATRIX.md`、`README.md`
+  - 新增全链路验证矩阵与 JSON 契约文档，并更新 `README.md` 快速验证命令与文档导航。
+
+### 验证基线
+- `./scripts/run_pipeline_validation.sh`：**全部通过**（报告：`test-reports/pipeline-validation-20261226-222407.md`）。
+- `ctest --test-dir build-tests --output-on-failure`：**22/22 套件全部通过**（`0.32s`，含 L1/L2 9 套件 + L3 12 套件 + L4 1 套件）。
+- `python3 -m unittest discover -s python/tests -v`（`ROBO_REQUIRE_HARNESS=1`）：**57/57 测试全部通过**（`0.075s`）。
+- `git diff --check`：通过。
+
 ## [v0.6.0] - 2026-12-25
 
 ### Phase 5 Step 2：Episode 边界与图像质量分析（F03 / F06 / F07）

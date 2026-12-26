@@ -23,6 +23,13 @@ from .episode_builder import (
     parse_frame_quality_flag,
     parse_frame_quality_flags,
 )
+from .pipeline_runner import (
+    SUPPORTED_SCHEMA_VERSION,
+    ModalityPipelineResult,
+    PipelineConfig,
+    PipelineReport,
+    run_episode_pipeline,
+)
 from .stats_and_anomaly import (
     AnomalyDetectionResult,
     BasicStatsReport,
@@ -58,12 +65,16 @@ __all__ = [
     "ImageExposureReport",
     "MissingSegment",
     "ModalityCompleteness",
+    "ModalityPipelineResult",
     "MultimodalCompletenessReport",
     "NumericValidityReport",
+    "PipelineConfig",
+    "PipelineReport",
     "RangeCheckReport",
     "RateOfChangeReport",
     "SOURCE_QUALITY_MASK",
     "STRICT_REJECT_MASK",
+    "SUPPORTED_SCHEMA_VERSION",
     "ValidSegment",
     "analyze_exposure",
     "check_numeric_validity",
@@ -88,4 +99,5 @@ __all__ = [
     "parse_frame_quality_flag",
     "parse_frame_quality_flags",
     "percentile",
+    "run_episode_pipeline",
 ]

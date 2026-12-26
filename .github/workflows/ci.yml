@@ -25,11 +25,14 @@ jobs:
       - name: Build
         run: cmake --build build-ci --parallel 2
 
-      - name: Run CTest
+      - name: Run CTest (L1-L4)
         run: ctest --test-dir build-ci --output-on-failure --verbose
 
       - name: Run Demo
         run: ./build-ci/main
 
-      - name: Run Python QA Pipeline Tests
+      - name: Run Full Python QA & E2E Pipeline Tests
+        env:
+          ROBO_PIPELINE_HARNESS: ${{ github.workspace }}/build-ci/pipeline_harness
+          ROBO_REQUIRE_HARNESS: "1"
         run: python3 -m unittest discover -s python/tests -v

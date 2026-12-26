@@ -29,11 +29,11 @@ if(BUILD_TESTING)
     add_test(NAME nearest_neighbor.window COMMAND nearest_neighbor_tests window)
     add_test(NAME nearest_neighbor.one_to_one COMMAND nearest_neighbor_tests one_to_one)
     set_tests_properties(
-        nearest_neighbor.core PROPERTIES LABELS "unit;core")
+        nearest_neighbor.core PROPERTIES LABELS "unit;core;L1;L2")
     set_tests_properties(
-        nearest_neighbor.window PROPERTIES LABELS "unit;window")
+        nearest_neighbor.window PROPERTIES LABELS "unit;window;L1;L2")
     set_tests_properties(
-        nearest_neighbor.one_to_one PROPERTIES LABELS "unit;one_to_one")
+        nearest_neighbor.one_to_one PROPERTIES LABELS "unit;one_to_one;L1;L2")
 
     add_executable(window_unique_multi_tests
         tests/test_window_unique_multi.cpp
@@ -41,7 +41,7 @@ if(BUILD_TESTING)
     target_link_libraries(window_unique_multi_tests PRIVATE robo_sync)
     add_test(NAME sync.window_unique_multi COMMAND window_unique_multi_tests)
     set_tests_properties(
-        sync.window_unique_multi PROPERTIES LABELS "unit;window;one_to_one;multi_stream")
+        sync.window_unique_multi PROPERTIES LABELS "unit;window;one_to_one;multi_stream;L1;L2")
 
     add_executable(multi_stream_tests
         tests/test_multi_stream.cpp
@@ -49,25 +49,60 @@ if(BUILD_TESTING)
     target_link_libraries(multi_stream_tests PRIVATE robo_sync)
     add_test(NAME sync.multi_stream COMMAND multi_stream_tests)
     set_tests_properties(
-        sync.multi_stream PROPERTIES LABELS "unit;multi_stream")
+        sync.multi_stream PROPERTIES LABELS "unit;multi_stream;L1;L2")
 
     add_executable(temporal_quality_tests tests/test_temporal_quality.cpp)
     target_link_libraries(temporal_quality_tests PRIVATE robo_sync)
     add_test(NAME qa.temporal_quality COMMAND temporal_quality_tests)
-    set_tests_properties(qa.temporal_quality PROPERTIES LABELS "unit;qa;temporal_quality")
+    set_tests_properties(qa.temporal_quality PROPERTIES LABELS "unit;qa;temporal_quality;L1;L2")
 
     add_executable(qa_online_reorder_tests tests/test_qa_online_reorder.cpp)
     target_link_libraries(qa_online_reorder_tests PRIVATE robo_sync)
     add_test(NAME qa.online_reorder COMMAND qa_online_reorder_tests)
-    set_tests_properties(qa.online_reorder PROPERTIES LABELS "unit;qa;sliding_window;reorder")
+    set_tests_properties(qa.online_reorder PROPERTIES LABELS "unit;qa;sliding_window;reorder;L1;L2")
 
     add_executable(clock_calibration_tests tests/test_clock_calibration.cpp)
     target_link_libraries(clock_calibration_tests PRIVATE robo_sync)
     add_test(NAME calib.clock_calibration COMMAND clock_calibration_tests)
-    set_tests_properties(calib.clock_calibration PROPERTIES LABELS "unit;calib;clock_calibration")
+    set_tests_properties(calib.clock_calibration PROPERTIES LABELS "unit;calib;clock_calibration;L1;L2")
 
     add_executable(resampler_tests tests/test_resampler.cpp)
     target_link_libraries(resampler_tests PRIVATE robo_sync)
     add_test(NAME calib.resampler COMMAND resampler_tests)
-    set_tests_properties(calib.resampler PROPERTIES LABELS "unit;calib;resampler")
+    set_tests_properties(calib.resampler PROPERTIES LABELS "unit;calib;resampler;L1;L2")
+
+    # ==========================================
+    # L3 / L4 全链路故障注入与端到端验证（T01-T11 + COMBO）
+    # ==========================================
+    add_executable(pipeline_harness tests/integration/pipeline_harness.cpp)
+    target_link_libraries(pipeline_harness PRIVATE robo_sync)
+
+    set(PIPELINE_SCENARIOS T01 T02 T03 T04 T05 T06 T07 T08 T09 T10 T11 COMBO)
+    foreach(SCENARIO IN LISTS PIPELINE_SCENARIOS)
+        add_test(
+            NAME pipeline.L3.${SCENARIO}
+            COMMAND pipeline_harness --scenario ${SCENARIO} --check
+        )
+        if(SCENARIO STREQUAL "T01")
+            set_tests_properties(
+                pipeline.L3.${SCENARIO} PROPERTIES LABELS "integration;L2;L3;${SCENARIO}")
+        else()
+            set_tests_properties(
+                pipeline.L3.${SCENARIO} PROPERTIES LABELS "integration;L3;${SCENARIO}")
+        endif()
+    endforeach()
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME pipeline.L4.e2e
+            COMMAND ${Python3_EXECUTABLE} -m unittest python/tests/test_pipeline_e2e.py -v
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+        set_tests_properties(
+            pipeline.L4.e2e PROPERTIES
+            LABELS "integration;L4;T01;T02;T03;T04;T05;T06;T07;T08;T09;T10;T11;COMBO"
+            ENVIRONMENT "ROBO_PIPELINE_HARNESS=$<TARGET_FILE:pipeline_harness>;ROBO_REQUIRE_HARNESS=1"
+        )
+    endif()
 endif()
