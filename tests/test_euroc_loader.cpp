@@ -1,9 +1,11 @@
 #include "include/adapters/euroc_loader.hpp"
+#include "include/adapters/euroc_metrics.hpp"
 
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -148,12 +150,37 @@ void test_malformed_csv_rejections() {
     std::filesystem::remove_all(tmp);
 }
 
+void test_clock_perturbation_noisy_and_validation() {
+    std::vector<int64_t> master_ts;
+    master_ts.reserve(200);
+    const int64_t t0 = 1403636579763555584LL;
+    for (int i = 0; i < 200; ++i) {
+        master_ts.push_back(t0 + static_cast<int64_t>(i) * 5'000'000LL);
+    }
+
+    const auto noisy = run_clock_perturbation_experiment(
+        "noisy_check", master_ts, 35.0, 250.0, false, 0.2, 20261226ULL);
+    expect(std::abs(noisy.injected_noise_std_ms - 0.2) < 1e-12, "noisy case records sigma=0.2ms");
+    expect(noisy.val_rmse_ms > 0.05 && noisy.val_rmse_ms < 0.40,
+           "noisy validation RMSE converges near injected noise floor");
+    expect(noisy.offset_error_ms < 0.15, "noisy offset error stays well below 0.15ms");
+
+    expect_throws([&]() {
+        (void)run_clock_perturbation_experiment("neg_noise", master_ts, 0.0, 0.0, false, -0.1);
+    }, "negative noise_std_ms rejected");
+    expect_throws([&]() {
+        (void)run_clock_perturbation_experiment(
+            "nan_noise", master_ts, 0.0, 0.0, false, std::numeric_limits<double>::quiet_NaN());
+    }, "NaN noise_std_ms rejected");
+}
+
 } // namespace
 
 int main() {
     test_load_euroc_mini_fixture();
     test_header_driven_vicon_and_leica_degradation();
     test_malformed_csv_rejections();
+    test_clock_perturbation_noisy_and_validation();
     std::cout << "Checks: " << checks << ", Failures: " << failures << '\n';
     return failures == 0 ? 0 : 1;
 }

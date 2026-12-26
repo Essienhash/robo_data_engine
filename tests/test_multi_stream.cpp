@@ -143,6 +143,23 @@ void test_l2_normal_multi_stream_alignment() {
           max_card_compete[0].indices == std::vector<size_t>({0, 0}) &&
           max_card_compete[1].indices == std::vector<size_t>({1, 1}),
           "L2: MaxCardinality outputs 2 groups (A0,B0) and (A1,B1)");
+
+    // 3 路并列最小时间戳回归：cam=100ms，imu 与 gt 同时落在 90ms/95ms/100ms（tol=10ms）
+    // GreedyMinSpan 必须同时推进并列最早的 imu 与 gt，跳出 10ms 平台并命中 0ms 三元组
+    const std::vector<int64_t> cam_tie = {100 * kMs};
+    const std::vector<int64_t> imu_tie = {90 * kMs, 95 * kMs, 100 * kMs};
+    const std::vector<int64_t> gt_tie = {90 * kMs, 95 * kMs, 100 * kMs};
+    const MultiStreamSpanMatcher tie_matcher(10 * kMs);
+    const auto tie_greedy = tie_matcher.match(
+        {cam_tie, imu_tie, gt_tie}, ConsumePolicy::StrictAllAdvance, MultiStreamObjective::GreedyMinSpan);
+    const auto tie_maxcard = tie_matcher.match(
+        {cam_tie, imu_tie, gt_tie}, ConsumePolicy::StrictAllAdvance, MultiStreamObjective::MaxCardinality);
+    check(tie_greedy.size() == 1 && tie_greedy[0].span_ns == 0 &&
+          tie_greedy[0].indices == std::vector<size_t>({0, 2, 2}),
+          "L2: GreedyMinSpan escapes tied min_ts plateau across 3 streams to find 0ms triple");
+    check(tie_maxcard.size() == 1 && tie_maxcard[0].span_ns == static_cast<uint64_t>(10 * kMs) &&
+          tie_maxcard[0].indices == std::vector<size_t>({0, 0, 0}),
+          "L2: MaxCardinality keeps earliest admissible triple (10ms span)");
 }
 
 // L3 故障注入（T11 多路整体不同步）：注入 +80ms 时钟偏移（容差 20ms），输出必须为空

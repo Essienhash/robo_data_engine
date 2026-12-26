@@ -4,6 +4,25 @@
 
 ---
 
+## [v0.8.1] - 2026-12-27
+
+### EuRoC 真实数据集复盘优化：B07 并列最小时间戳修复、全序列均匀视觉抽检与带噪时钟扰动实验
+- **B07 `GreedyMinSpan` 多路并列最小时间戳修复与双目标对拍** — `include/sync/multi_stream_matcher.hpp`、`tools/euroc_eval.cpp`、`tests/test_multi_stream.cpp`
+  - 修复 `MultiStreamSpanMatcher::match` 在 `M >= 3` 路流中多路并列处于 `min_ts` 时，单次仅推进一路导致 `next_span == best_span` 提前退出、滞留在高跨度平台的问题；改为同步推进全部并列最早流（并在右端点不变的重复时间戳场景继续向内收缩），新增 3 路并列 `min_ts` 回归测试。
+  - `euroc_eval` 在保留 `b07_strict`（`StrictAllAdvance+MaxCardinality`）覆盖上界的同时，新增 `b07_greedy_min_span`（`StrictAllAdvance+GreedyMinSpan`）指标导出与 Markdown 双行展示；在真实 `MH_01_easy` 上保持同等覆盖率 `3638/3682 (98.80%)`，跨度由 `mean=7.5000 ms / P99=9.9999 ms` 还原至真实亚微秒级 `mean=0.000051 ms / P99=0.000256 ms`。
+- **全序列等距均匀视觉抽检** — `python/qa_pipeline/euroc_eval_runner.py`、`python/tests/test_euroc_pipeline.py`
+  - 修复 `audit_euroc_camera_frames` 在 `len(range(0, total, image_stride)) > max_images` 时提前 `break` 仅检查前段轨迹的盲区；改为覆盖全序列 `[candidates[0]..candidates[-1]]` 的等距均匀抽样，并在 Markdown 报告中显式标注抽检帧区间。
+  - 在真实 `MH_01_easy`（`100/3682` 帧，区间 `[0..3680]`）中实测检出中段欠曝帧 `[1710]`，联动 F05/F01/F03 自动将主飞行 Episode 切分为 `[919, 1710)` 与 `[1711, 2337)`（`state_end|segment_cut`）。
+- **C01–C03 实验 B 新增带测量噪声对照** — `include/adapters/euroc_metrics.hpp`、`tools/euroc_eval.cpp`、`tests/test_euroc_loader.cpp`
+  - `run_clock_perturbation_experiment` 新增可选高斯测量噪声参数 `noise_std_ms`（校验有限且非负）与固定种子 `noise_seed`，新增 `joint_noisy_0p2ms`（`σ=0.2 ms`）对照实验及 Markdown 表格 `噪声 σ (ms)` 列；在 `MH_01_easy` 上独立 30% 外推验证集 RMSE 收敛至 `0.201900 ms`（偏移误差 `0.001072 ms`，漂移误差 `0.003293 ppm`）。
+
+### 验证基线
+- `ctest --test-dir build-tests --no-tests=error --output-on-failure`：**24/24 套件全部通过**（`0.59s`）。
+- `ROBO_REQUIRE_HARNESS=1 python3 -m unittest discover -s python/tests -v`：**67/67 测试全部通过**（`0.098s`）。
+- `./scripts/run_euroc_eval.sh --mini`：**通过**（报告：`test-reports/euroc-euroc_mini-20261227-001745/report.md`）。
+- `./scripts/run_euroc_eval.sh --mav0 data/euroc/V1_01_easy/mav0 --sequence MH_01_easy --image-stride 10 --max-images 100`：**通过**（B03 加速比 `1037.75×`，`GreedyMinSpan` P99 `0.000256 ms`，检出中段欠曝帧 `[1710]`，输出 8 段运动 Episode；报告：`test-reports/euroc-MH_01_easy-20261227-001730/report.md`）。
+- `git diff --check`：通过。
+
 ## [v0.8.0] - 2026-12-26
 
 ### Phase 7 Step 1：EuRoC MAV 公开数据集实战适配与全链路评测流水线

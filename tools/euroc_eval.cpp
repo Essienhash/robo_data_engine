@@ -96,6 +96,7 @@ void write_perturb_json(std::ostream& out, const ClockPerturbationCase& c) {
         << ",\"injected_drift_ppm\":" << fmt_double(c.injected_drift_ppm)
         << ",\"recovered_drift_ppm\":" << fmt_double(c.recovered_drift_ppm)
         << ",\"drift_error_ppm\":" << fmt_double(c.drift_error_ppm)
+        << ",\"injected_noise_std_ms\":" << fmt_double(c.injected_noise_std_ms)
         << ",\"pre_calib_rmse_ms\":" << fmt_double(c.pre_calib_rmse_ms)
         << ",\"train_rmse_ms\":" << fmt_double(c.train_rmse_ms)
         << ",\"val_rmse_ms\":" << fmt_double(c.val_rmse_ms)
@@ -269,6 +270,16 @@ int main(int argc, char** argv) {
         const auto b07_span_dist = compute_distribution_stats(b07_spans_ms);
         const double b07_strict_cov = static_cast<double>(b07_matches.size()) / cam_den;
 
+        const auto b07_min_span_matches = b07.match(
+            b07_streams, ConsumePolicy::StrictAllAdvance, MultiStreamObjective::GreedyMinSpan);
+        std::vector<double> b07_min_span_ms;
+        b07_min_span_ms.reserve(b07_min_span_matches.size());
+        for (const auto& m : b07_min_span_matches) {
+            b07_min_span_ms.push_back(static_cast<double>(m.span_ns) / 1e6);
+        }
+        const auto b07_min_span_dist = compute_distribution_stats(b07_min_span_ms);
+        const double b07_min_span_cov = static_cast<double>(b07_min_span_matches.size()) / cam_den;
+
         // 3. C01-C03 Clock Experiments: Experiment A (pairing trend) + Experiment B (perturbation recovery)
         bool exp_a_available = false;
         size_t exp_a_pairs = 0;
@@ -303,6 +314,8 @@ int main(int argc, char** argv) {
             "joint_configured", imu_ts, opt.inject_offset_ms, opt.inject_drift_ppm, false));
         exp_b_cases.push_back(run_clock_perturbation_experiment(
             "joint_negative", imu_ts, -25.0, -180.0, false));
+        exp_b_cases.push_back(run_clock_perturbation_experiment(
+            "joint_noisy_0p2ms", imu_ts, opt.inject_offset_ms, opt.inject_drift_ppm, false, 0.2, 20261226ULL));
 
         // 4. D01-D05 Hold-out Pose Benchmark + Unified Resampling onto cam0 target axis
         const HoldoutPoseMetrics holdout = ds.has_gt
@@ -483,7 +496,7 @@ int main(int argc, char** argv) {
             if (!out) throw std::runtime_error("cannot write " + opt.out_metrics_json.string());
 
             out << "{\n";
-            out << "  \"version\": \"v0.8.0\",\n";
+            out << "  \"version\": \"v0.8.1\",\n";
             out << "  \"sequence\": \"" << escape_json(opt.sequence_name) << "\",\n";
             out << "  \"mav0_dir\": \"" << escape_json(opt.mav0_dir.string()) << "\",\n";
             out << "  \"config\": {"
@@ -546,6 +559,16 @@ int main(int argc, char** argv) {
                 << ",\"coverage\":" << fmt_double(b07_strict_cov)
                 << ",\"span_ms\":";
             write_dist_json(out, b07_span_dist);
+            out << "},\n";
+            out << "    \"b07_greedy_min_span\": {"
+                << "\"policy\":\"StrictAllAdvance+GreedyMinSpan\""
+                << ",\"tolerance_ms\":" << fmt_double(opt.sync_tol_ms)
+                << ",\"stream_count\":" << b07_streams.size()
+                << ",\"matched_groups\":" << b07_min_span_matches.size()
+                << ",\"denominator_cam0_frames\":" << cam0_ts.size()
+                << ",\"coverage\":" << fmt_double(b07_min_span_cov)
+                << ",\"span_ms\":";
+            write_dist_json(out, b07_min_span_dist);
             out << "},\n";
             out << "    \"camera_anchored\": {"
                 << "\"imu_matched\":" << cam_anchored_imu_ok

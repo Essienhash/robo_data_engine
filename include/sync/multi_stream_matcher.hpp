@@ -101,6 +101,8 @@ public:
 
         const auto eval_window = [&](const std::vector<size_t>& cursors,
                                      size_t& out_min_stream,
+                                     int64_t& out_min_ts,
+                                     int64_t& out_max_ts,
                                      uint64_t& out_span) {
             int64_t min_ts = proj(streams[0][cursors[0]]);
             int64_t max_ts = min_ts;
@@ -116,6 +118,8 @@ public:
                     max_ts = ts;
                 }
             }
+            out_min_ts = min_ts;
+            out_max_ts = max_ts;
             out_span = detail::safe_abs_diff(max_ts, min_ts);
         };
 
@@ -136,8 +140,10 @@ public:
             }
 
             size_t min_stream = 0;
+            int64_t win_min_ts = 0;
+            int64_t win_max_ts = 0;
             uint64_t span = 0;
-            eval_window(idx, min_stream, span);
+            eval_window(idx, min_stream, win_min_ts, win_max_ts, span);
 
             if (span > tol) {
                 ++idx[min_stream];
@@ -150,19 +156,40 @@ public:
             size_t best_min_stream = min_stream;
             if (objective == MultiStreamObjective::GreedyMinSpan) {
                 std::vector<size_t> probe = idx;
-                size_t probe_min_stream = min_stream;
+                int64_t probe_min_ts = win_min_ts;
+                int64_t probe_max_ts = win_max_ts;
 
-                while (best_span > 0 && probe[probe_min_stream] + 1 < sizes[probe_min_stream]) {
-                    ++probe[probe_min_stream];
+                while (best_span > 0) {
+                    // 任何能严格缩小 span 的组合都必须推进当前全部并列最早的流
+                    bool can_advance_all_min = true;
+                    for (size_t s = 0; s < stream_count; ++s) {
+                        if (proj(streams[s][probe[s]]) == probe_min_ts) {
+                            if (probe[s] + 1 >= sizes[s]) {
+                                can_advance_all_min = false;
+                                break;
+                            }
+                            ++probe[s];
+                        }
+                    }
+                    if (!can_advance_all_min) {
+                        break;
+                    }
+
                     size_t next_min_stream = 0;
+                    int64_t next_min_ts = 0;
+                    int64_t next_max_ts = 0;
                     uint64_t next_span = 0;
-                    eval_window(probe, next_min_stream, next_span);
+                    eval_window(probe, next_min_stream, next_min_ts, next_max_ts, next_span);
 
                     if (next_span < best_span) {
                         best_span = next_span;
                         best_idx = probe;
                         best_min_stream = next_min_stream;
-                        probe_min_stream = next_min_stream;
+                        probe_min_ts = next_min_ts;
+                        probe_max_ts = next_max_ts;
+                    } else if (next_span == best_span && next_max_ts == probe_max_ts) {
+                        // 右端点未移动（例如单流存在重复时间戳），继续向内收缩左端点
+                        probe_min_ts = next_min_ts;
                     } else {
                         break;
                     }

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -320,6 +321,7 @@ struct ClockPerturbationCase {
     double injected_drift_ppm = 0.0;
     double recovered_drift_ppm = 0.0;
     double drift_error_ppm = 0.0;
+    double injected_noise_std_ms = 0.0;
     double pre_calib_rmse_ms = 0.0;
     double train_rmse_ms = 0.0;
     double val_rmse_ms = 0.0;
@@ -329,24 +331,33 @@ struct ClockPerturbationCase {
 };
 
 // Experiment B: Controllable perturbation recovery on known ground-truth timestamp pairs
-// t'_i = t0 + round((1 + drift_ppm * 1e-6) * (t_i - t0)) + offset_ns
+// t'_i = t0 + round((1 + drift_ppm * 1e-6) * (t_i - t0)) + offset_ns + noise_i
 // Model fitted: master = slope * slave + b_local (so slope_true = 1 / (1 + drift_ppm * 1e-6))
 inline ClockPerturbationCase run_clock_perturbation_experiment(
     const std::string& name,
     const std::vector<int64_t>& master_ts,
     double injected_offset_ms,
     double injected_drift_ppm,
-    bool use_c01_only = false) {
+    bool use_c01_only = false,
+    double noise_std_ms = 0.0,
+    uint64_t noise_seed = 42ULL) {
+    if (!std::isfinite(noise_std_ms) || noise_std_ms < 0.0) {
+        throw std::invalid_argument("noise_std_ms must be finite and non-negative");
+    }
     ClockPerturbationCase res;
     res.name = name;
     res.method = use_c01_only ? "C01" : "C02/C03";
     res.injected_offset_ms = injected_offset_ms;
     res.injected_drift_ppm = injected_drift_ppm;
+    res.injected_noise_std_ms = noise_std_ms;
     if (master_ts.size() < 10) return res;
 
     const int64_t t0 = master_ts.front();
     const int64_t offset_ns = static_cast<int64_t>(std::llround(injected_offset_ms * 1'000'000.0));
     const long double slave_rate = 1.0L + static_cast<long double>(injected_drift_ppm) * 1e-6L;
+
+    std::mt19937_64 rng(noise_seed);
+    std::normal_distribution<double> noise_dist(0.0, noise_std_ms * 1'000'000.0);
 
     // Synthesize slave timestamps from known correspondence (preserving real master jitter!)
     std::vector<int64_t> slave_ts;
@@ -354,7 +365,10 @@ inline ClockPerturbationCase run_clock_perturbation_experiment(
     long double pre_sq_sum = 0.0L;
     for (int64_t m : master_ts) {
         const long double dt = static_cast<long double>(m - t0);
-        const int64_t s = t0 + static_cast<int64_t>(std::llround(slave_rate * dt)) + offset_ns;
+        const int64_t jitter_ns =
+            (noise_std_ms > 0.0) ? static_cast<int64_t>(std::llround(noise_dist(rng))) : 0;
+        const int64_t s =
+            t0 + static_cast<int64_t>(std::llround(slave_rate * dt)) + offset_ns + jitter_ns;
         slave_ts.push_back(s);
         const long double diff_ms = static_cast<long double>(s - m) / 1'000'000.0L;
         pre_sq_sum += diff_ms * diff_ms;

@@ -19,6 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from python.qa_pipeline import (  # noqa: E402
     PipelineConfig,
+    audit_euroc_camera_frames,
     decode_gray8_png_bytes,
     run_episode_pipeline,
     run_euroc_evaluation,
@@ -208,6 +209,27 @@ class TestEurocMotionAndRanges(unittest.TestCase):
         self.assertEqual(rep.modality_results["imu_wx"].valid_mask, [True, False, True])
         self.assertEqual(rep.modality_results["imu_az"].valid_mask, [True, True, True])
 
+    def test_uniform_full_trajectory_visual_sampling_when_capped(self):
+        mav0_dir = REPO_ROOT / "tests" / "fixtures" / "euroc_mini" / "mav0"
+        rows = [
+            line.split(",")
+            for line in (mav0_dir / "cam0" / "data.csv").read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")
+        ]
+        ts = [int(r[0].strip()) for r in rows]
+        fnames = [r[1].strip() for r in rows]
+
+        # stride=1 has 51 candidates > max_images=6 -> must span [0..50] uniformly (catching frame 40 & 50!)
+        vis = audit_euroc_camera_frames(mav0_dir, ts, fnames, image_stride=1, max_images=6)
+        self.assertEqual(vis.camera_frames_checked, 6)
+        self.assertEqual(vis.checked_indices, [0, 10, 20, 30, 40, 50])
+        self.assertEqual(vis.blurry_indices, [40])
+        self.assertEqual(vis.bad_exposure_indices, [50])
+
+        # max_images=1 picks the first candidate cleanly
+        vis_one = audit_euroc_camera_frames(mav0_dir, ts, fnames, image_stride=5, max_images=1)
+        self.assertEqual(vis_one.checked_indices, [0])
+
 
 class TestEurocMiniEndToEnd(unittest.TestCase):
     """L3 End-to-End integration test: euroc_mini ASL -> C++ euroc_eval -> Python -> Markdown."""
@@ -268,10 +290,18 @@ class TestEurocMiniEndToEnd(unittest.TestCase):
             # B07 strict coverage: 47/51 (frames 2..48 covered by GT), distinct from camera-anchored IMU 51/51
             self.assertEqual(sync["b07_strict"]["denominator_cam0_frames"], 51)
             self.assertEqual(sync["b07_strict"]["matched_groups"], 47)
+            # B07 GreedyMinSpan preserves full 47/51 coverage while achieving authentic ~0.15ms span
+            # (only the 1 intentionally dropped IMU frame in euroc_mini has a 5ms span, lifting P99 to ~2.7ms)
+            self.assertEqual(sync["b07_greedy_min_span"]["matched_groups"], 47)
+            self.assertLess(sync["b07_greedy_min_span"]["span_ms"]["p95"], 0.2)
+            self.assertLess(
+                sync["b07_greedy_min_span"]["span_ms"]["p99"],
+                sync["b07_strict"]["span_ms"]["p99"],
+            )
             self.assertAlmostEqual(sync["camera_anchored"]["imu_coverage"], 1.0)
             self.assertEqual(sync["camera_anchored"]["gt_interpolation_valid"], 47)
 
-            # Experiment B: controllable clock perturbation recovery (all 4 cases accurately recovered)
+            # Experiment B: controllable clock perturbation recovery (all 5 cases, including noisy 0.2ms)
             exp_b = {c["name"]: c for c in metrics["clock_experiments"]["experiment_b_perturbation_recovery"]}
             self.assertLess(exp_b["fixed_offset_c01"]["val_rmse_ms"], 1e-6)
             self.assertLess(exp_b["linear_drift_c02"]["drift_error_ppm"], 1e-3)
@@ -279,6 +309,9 @@ class TestEurocMiniEndToEnd(unittest.TestCase):
             self.assertLess(exp_b["joint_configured"]["val_rmse_ms"], 1e-3)
             self.assertLess(exp_b["joint_negative"]["drift_error_ppm"], 1e-3)
             self.assertLess(exp_b["joint_negative"]["val_rmse_ms"], 1e-3)
+            self.assertAlmostEqual(exp_b["joint_noisy_0p2ms"]["injected_noise_std_ms"], 0.2)
+            self.assertGreater(exp_b["joint_noisy_0p2ms"]["val_rmse_ms"], 0.1)
+            self.assertLess(exp_b["joint_noisy_0p2ms"]["val_rmse_ms"], 0.35)
 
             # Two-fold hold-out pose interpolation consistency
             ho = metrics["holdout_pose_interpolation"]
@@ -321,6 +354,9 @@ class TestEurocMiniEndToEnd(unittest.TestCase):
             self.assertTrue(report_md.is_file())
             md_text = report_md.read_text(encoding="utf-8")
             self.assertIn("EuRoC MAV 数据集实战评测报告", md_text)
+            self.assertIn("B07 严格多路（最小跨度）", md_text)
+            self.assertIn("joint_noisy_0p2ms", md_text)
+            self.assertIn("抽检帧区间 `[0..50]`", md_text)
             self.assertIn("未评估帧 `45` 帧不计为视觉合格", md_text)
             self.assertIn("`[10, 40)`", md_text)
 

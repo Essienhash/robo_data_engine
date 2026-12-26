@@ -193,9 +193,18 @@ def audit_euroc_camera_frames(
     mismatched_names: List[int] = []
     missing_imgs: List[int] = []
 
-    for idx in range(0, total, image_stride):
-        if len(checked) >= max_images:
-            break
+    candidates = list(range(0, total, image_stride))
+    if len(candidates) <= max_images:
+        selected_indices = candidates
+    elif max_images == 1:
+        selected_indices = [candidates[0]]
+    else:
+        selected_indices = [
+            candidates[round(i * (len(candidates) - 1) / (max_images - 1))]
+            for i in range(max_images)
+        ]
+
+    for idx in selected_indices:
         fname = filenames[idx]
         ts = timestamps_ns[idx]
         if not fname.startswith(f"{ts}."):
@@ -314,10 +323,18 @@ def render_euroc_markdown_report(
     )
     b07_span = b07.get("span_ms", {})
     lines.append(
-        f"| **B07 严格多路覆盖率** | `{b07.get('policy')}`, `tol={b07.get('tolerance_ms')} ms`, 分母=`cam0` ({b07.get('denominator_cam0_frames')}) | "
+        f"| **B07 严格多路（覆盖上界）** | `{b07.get('policy')}`, `tol={b07.get('tolerance_ms')} ms`, 分母=`cam0` ({b07.get('denominator_cam0_frames')}) | "
         f"**{b07.get('matched_groups')}/{b07.get('denominator_cam0_frames')} ({b07.get('coverage', 0.0) * 100.0:.2f}%)**, "
-        f"span P99={b07_span.get('p99', 0.0):.4f} ms |"
+        f"span mean={b07_span.get('mean', 0.0):.4f} ms, P99={b07_span.get('p99', 0.0):.4f} ms |"
     )
+    b07_gms = sync.get("b07_greedy_min_span")
+    if b07_gms:
+        gms_span = b07_gms.get("span_ms", {})
+        lines.append(
+            f"| **B07 严格多路（最小跨度）** | `{b07_gms.get('policy')}`, `tol={b07_gms.get('tolerance_ms')} ms`, 分母=`cam0` ({b07_gms.get('denominator_cam0_frames')}) | "
+            f"**{b07_gms.get('matched_groups')}/{b07_gms.get('denominator_cam0_frames')} ({b07_gms.get('coverage', 0.0) * 100.0:.2f}%)**, "
+            f"span mean={gms_span.get('mean', 0.0):.6f} ms, P99={gms_span.get('p99', 0.0):.6f} ms, max={gms_span.get('max', 0.0):.6f} ms |"
+        )
     lines.append(
         f"| **相机锚定覆盖率** | 允许 IMU/GT 高频帧复用 (`cam0` 锚定) | "
         f"IMU={ca.get('imu_coverage', 0.0) * 100.0:.2f}%, GT={ca.get('gt_coverage', 0.0) * 100.0:.2f}%, "
@@ -339,13 +356,14 @@ def render_euroc_markdown_report(
     )
     lines.append("### 实验 B：可控时钟扰动恢复（70% 校准集拟合 + 30% 独立外推验证集）\n")
     lines.append(
-        "| 实验组 | 方法 | 注入偏移 (ms) | 恢复误差 (ms) | 注入漂移 (ppm) | 漂移误差 (ppm) | 校准前 RMSE (ms) | 训练集 RMSE (ms) | 独立验证集 RMSE (ms) |"
+        "| 实验组 | 方法 | 注入偏移 (ms) | 恢复误差 (ms) | 注入漂移 (ppm) | 漂移误差 (ppm) | 噪声 σ (ms) | 校准前 RMSE (ms) | 训练集 RMSE (ms) | 独立验证集 RMSE (ms) |"
     )
-    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for c in clk.get("experiment_b_perturbation_recovery", []):
         lines.append(
             f"| `{c['name']}` | {c['method']} | {c['injected_offset_ms']:+.2f} | {c['offset_error_ms']:.6f} | "
-            f"{c['injected_drift_ppm']:+.2f} | {c['drift_error_ppm']:.6f} | {c['pre_calib_rmse_ms']:.4f} | "
+            f"{c['injected_drift_ppm']:+.2f} | {c['drift_error_ppm']:.6f} | "
+            f"{c.get('injected_noise_std_ms', 0.0):.3f} | {c['pre_calib_rmse_ms']:.4f} | "
             f"{c['train_rmse_ms']:.6f} | {c['val_rmse_ms']:.6f} |"
         )
     lines.append("")
@@ -387,9 +405,14 @@ def render_euroc_markdown_report(
                 f"{diag['p95']:.4f} | {diag['p99']:.4f} | {diag['range_violations']} | {diag['mad_flags']} |"
             )
         lines.append("")
+    span_desc = (
+        f"，抽检帧区间 `[{visual.checked_indices[0]}..{visual.checked_indices[-1]}]`"
+        if visual.checked_indices
+        else ""
+    )
     lines.append(
         f"- **视觉质检覆盖率（F06/F07）**：已抽检 `{visual.camera_frames_checked}/{visual.camera_frames_total}` 帧"
-        f"（覆盖率 `{visual.camera_check_coverage * 100.0:.2f}%`，未评估帧 `{visual.camera_frames_unchecked}` 帧不计为视觉合格）；"
+        f"（覆盖率 `{visual.camera_check_coverage * 100.0:.2f}%`{span_desc}，未评估帧 `{visual.camera_frames_unchecked}` 帧不计为视觉合格）；"
         f"模糊帧 `{len(visual.blurry_indices)}`（`{visual.blurry_indices}`），异常曝光帧 `{len(visual.bad_exposure_indices)}`（`{visual.bad_exposure_indices}`）。"
     )
     lines.append(
